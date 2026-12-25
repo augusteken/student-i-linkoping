@@ -1,0 +1,70 @@
+# Student i Linköping
+
+A third-person 3D browser game set in the real city of Linköping, Sweden.
+
+This is **lab 2 from TDDE10**, a Java course at Linköping University, turned into a 3D game. The lab was a text adventure: you typed commands like `north`, `buy Beer` and `wear Cap` to move between a few student spots, and a guard decided whether you were sober enough to get in. This version keeps that game and its rules, but you walk and bike through the actual city instead of typing directions.
+
+## Play
+
+Download or clone the repo and open `index.html` in Chrome, Edge, Firefox or Safari. It is one self-contained file, so there is nothing to install. It needs WebGL 2 and a mouse and keyboard.
+
+The goal: visit all four student spots in one night and collect a patch for your overall at each one.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| W A S D + mouse | Walk, or pedal, brake and steer |
+| Shift | Run / sprint |
+| Space | Jump / hard brake |
+| F | Get on or off the bike |
+| E | Enter, talk, order, take |
+| 1–5 | Drink or wear what you carry |
+| G | Dance, press again for the next move, walk to stop |
+| M | City map: click a place to teleport or set a route |
+| B, L | Bell, bike light |
+| R | Fetch the bike when it is far away |
+| Esc | Pause, graphics quality |
+
+## From the lab to 3D
+
+| In the Java lab | In this game |
+| --- | --- |
+| `Location`, `OutdoorsArea`, `Room` | The streets of Linköping and four interiors: Kårallen, Ryds Herrgård, Kårhuset Kollektivet and Ågatan bar |
+| `north`, `south`, `east`, `west` | Walking, biking, or teleporting from the map |
+| `Player` with 500 kr and a drink counter | The same starting money and counter; drinking makes the camera and the bike wobble |
+| `Item`, `Drink`, `WearableItem` | Beer 39 kr, GT 69 kr, Shot 89 kr, plus a cap and sunglasses to find |
+| `Guard.doorCheck` | The same formula: you are refused when `units * random > 3` |
+| `Guard.argument` | The same outcomes: carrying drinks gets you refused, wearing something fashionable gets you in |
+| `Person` and `Guard` lines | The original Swedish dialogue |
+| Random weather outdoors | Rain or clear skies, with wet streets |
+
+New here: the patches, the bike, traffic and other students, day turning to night, dancing, and slowly sobering up. Wearing items also works now, which it never did in the lab because of a bug.
+
+The Java source is not included in this repo.
+
+## How it is built
+
+Plain JavaScript and [three.js](https://threejs.org). The models, textures, animations and sound are all generated in code; there are no asset files.
+
+- `src/terrain.js`, `src/buildings.js`, `src/campus.js`: the city, from map data
+- `src/interiors.js`, `src/venue.js`: the four rooms and their entrances
+- `src/player.js`, `src/bike.js`, `src/human.js`: movement, bike physics and character animation
+- `src/game.js`: the rules carried over from the lab
+
+```bash
+npm install
+npm run dev      # http://localhost:8123/dev.html
+npm run build    # writes the self-contained index.html
+```
+
+To rebuild the map, run `node tools/bake.mjs osm.json demdir` with an Overpass `out body geom` export and a folder of Terrarium z14 elevation tiles.
+
+The game was built with [Claude Code](https://claude.com/claude-code).
+
+## Accuracy and credits
+
+- Streets, buildings, trees, doors and shop names: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, available under the ODbL. This covers `dist/map-data.js` and the copy inside `index.html`.
+- Elevation: EU-DEM, via AWS Terrain Tiles.
+- The Campus Valla facades and the interiors are modelled by hand with public photos as reference. No photos are included. Room layouts and sizes are estimates, and most facades outside campus are generated.
+- This is a hobby project. It is not affiliated with Linköping University or any of the venues, and the people in it are fictional.

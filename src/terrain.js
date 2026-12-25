@@ -1,0 +1,236 @@
+import * as THREE from 'three';
+import { MAP, W, clamp, lerp, smooth, Grid, inPoly, segDist, area, bbox, hash, tnoise } from './util.js';
+import { U } from './textures.js';
+
+// ---------------------------------------------------------------- heightfield (4 m grid)
+const S = 4, NX = Math.floor((W.x1 - W.x0) / S) + 1, NZ = Math.floor((W.z1 - W.z0) / S) + 1;
+const H = new Float32Array(NX * NZ);
+export const waters = []; // {o,h,level,bb}
+export const decks = [];
+const dem = (() => { const b = atob(MAP.dem.d), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new Int16Array(u.buffer); })();
+function demAt(x, z) { // cubic B-spline: smooth, no creases
+  const { s, nx, nz } = MAP.dem, fx = clamp((x - W.x0) / s, 0, nx - 1.001), fz = clamp((z - W.z0) / s, 0, nz - 1.001), i = Math.floor(fx), j = Math.floor(fz), a = fx - i, b = fz - j;
+  const w = t => [(1 - t) ** 3 / 6, (3 * t ** 3 - 6 * t * t + 4) / 6, (-3 * t ** 3 + 3 * t * t + 3 * t + 1) / 6, t ** 3 / 6], wx = w(a), wz = w(b); let v = 0;
+  for (let q = 0; q < 4; q++) for (let p = 0; p < 4; p++) v += wx[p] * wz[q] * dem[clamp(j + q - 1, 0, nz - 1) * nx + clamp(i + p - 1, 0, nx - 1)];
+  return v / 100;
+}
+export function heightAt(x, z) {
+  const fx = clamp((x - W.x0) / S, 0, NX - 1.001), fz = clamp((z - W.z0) / S, 0, NZ - 1.001), i = Math.floor(fx), j = Math.floor(fz), a = fx - i, b = fz - j, o = j * NX + i;
+  return (H[o] * (1 - a) + H[o + 1] * a) * (1 - b) + (H[o + NX] * (1 - a) + H[o + NX + 1] * a) * b;
+}
+const deckGrid = new Grid(64);
+export function deckAt(x, z) { let r = null; deckGrid.q(x, z, x, z, d => { for (let i = 0; i + 3 < d.p.length; i += 2) { const s = segDist(x, z, d.p[i], d.p[i + 1], d.p[i + 2], d.p[i + 3]); if (s.d < d.w / 2 + .15) { const t = (d.L[i / 2] + s.t * (d.L[i / 2 + 1] - d.L[i / 2])) / d.len, y = d.y(t); if (r === null || y > r) r = y; } } }); return r; }
+export function groundAt(x, z) { const h = heightAt(x, z), d = deckAt(x, z); return d !== null && d > h ? d : h; }
+export function waterAt(x, z) { for (const w of waters) if (x > w.bb[0] && x < w.bb[2] && z > w.bb[1] && z < w.bb[3] && inPoly(w.o, x, z) && !(w.h || []).some(h => inPoly(h, x, z))) return w.level; return null; }
+
+export function initHeights() {
+  for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) H[j * NX + i] = demAt(W.x0 + i * S, W.z0 + j * S);
+  const base = H.slice(); const baseAt = (x, z) => { const i = clamp(Math.round((x - W.x0) / S), 0, NX - 1), j = clamp(Math.round((z - W.z0) / S), 0, NZ - 1); return base[j * NX + i]; };
+  for (const a of MAP.a) if (a.k === 'water') for (const o of a.o) {
+    const hs = []; for (let i = 0; i < o.length; i += 2) if (o[i] > W.x0 && o[i] < W.x1 && o[i + 1] > W.z0 && o[i + 1] < W.z1) hs.push(baseAt(o[i], o[i + 1]));
+    if (!hs.length) continue; hs.sort((p, q) => p - q); const A = Math.abs(area(o));
+    waters.push({ o, h: a.h, bb: bbox(o), level: hs[Math.floor(hs.length * (A > 8000 ? .3 : .15))] - (A > 8000 ? .9 : .35), big: A > 8000 });
+  }
+  const setD = new Float32Array(NX * NZ).fill(1e9);
+  for (const w of waters) {
+    const B = w.big ? 26 : 9, i0 = clamp(Math.floor((w.bb[0] - B - W.x0) / S), 0, NX - 1), i1 = clamp(Math.ceil((w.bb[2] + B - W.x0) / S), 0, NX - 1), j0 = clamp(Math.floor((w.bb[1] - B - W.z0) / S), 0, NZ - 1), j1 = clamp(Math.ceil((w.bb[3] + B - W.z0) / S), 0, NZ - 1);
+    const rings = [w.o, ...(w.h || [])], segs = []; const g = new Grid(32);
+    for (const r of rings) for (let i = 0; i < r.length; i += 2) { const k = (i + 2) % r.length, s = [r[i], r[i + 1], r[k], r[k + 1]]; g.add([Math.min(s[0], s[2]), Math.min(s[1], s[3]), Math.max(s[0], s[2]), Math.max(s[1], s[3])], s); }
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const x = W.x0 + i * S, z = W.z0 + j * S; let d = B; g.q(x - B, z - B, x + B, z + B, s => { d = Math.min(d, segDist(x, z, ...s).d); });
+      const ins = inPoly(w.o, x, z) && !(w.h || []).some(h => inPoly(h, x, z)), o = j * NX + i;
+      if (ins) { H[o] = w.level - .35 - Math.min(1.6, d * .3); setD[o] = -1; }
+      else if (d < B && d < setD[o]) { setD[o] = d; H[o] = lerp(w.level + (w.big ? .55 : .2), base[o], smooth(0, B, d - 1)); }
+    }
+  }
+  // bridges that cross carved terrain become real decks
+  for (const r of MAP.r) if (r.br) {
+    const p = r.p, n = p.length / 2, L = [0]; for (let i = 1; i < n; i++) L.push(L[i - 1] + Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1])); const len = L[n - 1]; if (len < 3) continue;
+    // extend the ends 5 m into the banks
+    const ext = 5, e = Float32Array.from(p); let dx = p[0] - p[2], dz = p[1] - p[3], q = Math.hypot(dx, dz); e[0] += dx / q * ext; e[1] += dz / q * ext; const m = p.length; dx = p[m - 2] - p[m - 4]; dz = p[m - 1] - p[m - 3]; q = Math.hypot(dx, dz); e[m - 2] += dx / q * ext; e[m - 1] += dz / q * ext;
+    const y0 = heightAt(e[0], e[1]), y1 = heightAt(e[m - 2], e[m - 1]); let sag = 0; for (let i = 0; i <= 10; i++) { const t = i / 10 * len; let k = 0; while (k < n - 2 && L[k + 1] < t) k++; const f = (t - L[k]) / (L[k + 1] - L[k]); const x = lerp(p[k * 2], p[k * 2 + 2], f), z = lerp(p[k * 2 + 1], p[k * 2 + 3], f); sag = Math.max(sag, lerp(y0, y1, i / 10) - heightAt(x, z)); }
+    if (sag < .7) continue;
+    const L2 = L.map(v => v + ext); L2[0] = 0; L2[n - 1] = len + 2 * ext; const arch = Math.min(.9, len * .012); const d = { p: e, w: r.w + (r.c < 14 ? 1 : .5), L: L2, len: len + 2 * ext, y: t => lerp(y0, y1, t) + .06 + arch * 4 * t * (1 - t), r };
+    decks.push(d); const bb = bbox(e); deckGrid.add([bb[0] - 12, bb[1] - 12, bb[2] + 12, bb[3] + 12], d);
+  }
+}
+export const slopeAt = (x, z, dx, dz) => { const e = 1.2; return (groundAt(x + dx * e, z + dz * e) - groundAt(x - dx * e, z - dz * e)) / (2 * e); };
+
+// ---------------------------------------------------------------- ground painter
+const K = { asphalt: '#f00', paving: '#0f0', gravel: '#00f', sett: '#0ff', sand: '#f0f', kerb: '#ff0', mark: '#fff', grass: '#000' };
+const surf = (s, d) => !s ? d : /sett|cobble/.test(s) ? 'sett' : /paving|paved|concrete|stone|metal|wood$/.test(s) ? 'paving' : /asphalt/.test(s) ? 'asphalt' : /gravel|compact|pebble|unpaved|dirt|ground|earth|mud|rock/.test(s) ? 'gravel' : /sand/.test(s) ? 'sand' : /^grass/.test(s) ? 'grass' : /chips|rubber/.test(s) ? 'gravel' : d;
+export const CENTER = [1950, -690];
+const aGrid = new Grid(128), rGrid = new Grid(128), bGrid = new Grid(128), railGrid = new Grid(128), xGrid = new Grid(128);
+const aOrder = ['resid', 'indus', 'comm', 'field', 'meadow', 'allot', 'dirt', 'parkland', 'forest', 'scrub', 'grass', 'pitch', 'square', 'ahw', 'flower', 'play', 'sand', 'court', 'park', 'ped', 'rock'];
+export { rGrid, aGrid, bGrid };
+export function initPainter() {
+  MAP.a.forEach((a, i) => { a.z = aOrder.indexOf(a.k); a.i = i; if (a.z >= 0) aGrid.add(a.bb, a); });
+  MAP.r.forEach((r, i) => { r.i = i; const w = r.w + 2.5; rGrid.add([r.bb[0] - w, r.bb[1] - w, r.bb[2] + w, r.bb[3] + w], r); });
+  MAP.b.forEach(b => bGrid.add(b.bb, b));
+  MAP.rail.forEach(r => railGrid.add([r.bb[0] - 3, r.bb[1] - 3, r.bb[2] + 3, r.bb[3] + 3], r));
+  for (let i = 0; i < MAP.cross.length; i += 5) { const x = MAP.cross[i] / 10, z = MAP.cross[i + 1] / 10; xGrid.add([x - 9, z - 9, x + 9, z + 9], { x, z, a: MAP.cross[i + 2] / 100, w: MAP.cross[i + 3] / 10, k: MAP.cross[i + 4] }); }
+}
+const poly = (c, a) => { c.beginPath(); for (const o of [...a.o, ...(a.h || [])]) { c.moveTo(o[0], o[1]); for (let i = 2; i < o.length; i += 2) c.lineTo(o[i], o[i + 1]); c.closePath(); } };
+const line = (c, p) => { c.beginPath(); c.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) c.lineTo(p[i], p[i + 1]); };
+const areaMat = a => ({ indus: 'gravel', comm: 'asphalt', dirt: 'gravel', square: surf(a.s, 'paving'), ahw: surf(a.s, 'asphalt'), play: surf(a.s, 'sand'), sand: 'sand', court: surf(a.s, 'asphalt'), park: surf(a.s, 'asphalt'), ped: surf(a.s, 'paving'), rock: 'kerb' }[a.k]);
+export function paint(c, x0, z0, x1, z1, px) { // px = pixels per metre
+  c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = K.grass; c.fillRect(0, 0, c.canvas.width, c.canvas.height); c.setTransform(px, 0, 0, px, -x0 * px, -z0 * px); c.lineJoin = 'round'; c.lineCap = 'round';
+  // the inner city is paved wherever nothing green is mapped
+  if (Math.hypot(clamp(CENTER[0], x0, x1) - CENTER[0], clamp(CENTER[1], z0, z1) - CENTER[1]) < 560) { c.fillStyle = K.paving; c.beginPath(); c.ellipse(CENTER[0], CENTER[1], 520, 430, 0, 0, 7); c.fill(); }
+  const as = []; aGrid.q(x0, z0, x1, z1, a => as.push(a)); as.sort((p, q) => p.z - q.z || p.i - q.i);
+  for (const a of as) { const m = areaMat(a); if (a.k === 'resid') continue; poly(c, a); c.fillStyle = K[m || 'grass']; c.fill('evenodd'); if (a.k === 'park' && px > 3) { c.strokeStyle = K.kerb; c.lineWidth = .22; c.stroke(); } }
+  const rs = []; rGrid.q(x0, z0, x1, z1, r => { if (!(r.tu === 1)) rs.push(r); }); rs.sort((p, q) => q.c - p.c || p.i - q.i);
+  // plinth apron around buildings
+  if (px > 1) { c.strokeStyle = K.gravel; c.lineWidth = .9; bGrid.q(x0, z0, x1, z1, b => { if (b.k === 'part' || b.k === 'roof') return; line(c, b.p); c.closePath(); c.stroke(); }); }
+  for (const r of rs) if (r.c < 14 && r.sw) { line(c, r.p); c.strokeStyle = K.paving; c.lineWidth = r.w + 4.4; c.stroke(); }
+  for (const r of rs) if (r.c >= 14) { const m = surf(r.s, r.c >= 17 && !r.cy ? 'gravel' : r.c === 14 ? 'paving' : 'asphalt'); if (m === 'grass') continue; line(c, r.p); c.strokeStyle = K[m]; c.lineWidth = r.w; c.stroke(); }
+  railGrid.q(x0, z0, x1, z1, r => { line(c, r.p); c.strokeStyle = K.gravel; c.lineWidth = 4.2; c.stroke(); });
+  if (px > 3) for (const r of rs) if (r.c < 12 && surf(r.s, 'asphalt') === 'asphalt') { line(c, r.p); c.strokeStyle = K.kerb; c.lineWidth = r.w + .34; c.stroke(); }
+  for (const r of rs) if (r.c < 14) { const m = surf(r.s, 'asphalt'); if (m === 'grass') continue; line(c, r.p); c.strokeStyle = K[m]; c.lineWidth = r.w; c.stroke(); }
+  if (px > 2) {
+    c.lineCap = 'butt'; c.strokeStyle = K.mark;
+    for (const r of rs) { // lane markings
+      if (r.c <= 9 && !r.o && surf(r.s, 'asphalt') === 'asphalt') { line(c, r.p); c.lineWidth = .11; c.setLineDash([3, 3]); c.stroke(); }
+      else if (r.c <= 9 && r.o && r.n >= 2) { line(c, r.p); c.lineWidth = .11; c.setLineDash([3, 6]); c.stroke(); }
+      else if (r.cy && r.w >= 2.8 && r.c >= 15 && surf(r.s, 'asphalt') === 'asphalt' && !r.x) { line(c, r.p); c.lineWidth = .1; c.setLineDash([1, 3]); c.stroke(); }
+    }
+    c.setLineDash([]); c.fillStyle = K.mark;
+    xGrid.q(x0, z0, x1, z1, k => { if (k.k !== 1 || k.w < 4.5) return; c.save(); c.translate(k.x, k.z); c.rotate(k.a); for (let q = -k.w / 2 + .3; q < k.w / 2 - .3; q += 1) c.fillRect(-1.5, q, 3, .5); c.restore(); });
+    // parking bays
+    for (const a of as) if (a.k === 'park' && a.bays) for (const b of a.bays) { c.save(); c.translate(b[0], b[1]); c.rotate(b[2]); c.fillRect(-2.5, -1.3, 5, .09); c.fillRect(-2.5, 1.21, 5, .09); c.restore(); }
+  }
+}
+// low-res land cover for grass length / forest floor / occupancy
+export let land, landCv, occ; const LW = 2048, LH = Math.round(LW * (W.z1 - W.z0) / (W.x1 - W.x0)), LP = LW / (W.x1 - W.x0);
+export const landAt = (x, z) => { const i = clamp(Math.floor((x - W.x0) * LP), 0, LW - 1), j = clamp(Math.floor((z - W.z0) * LP), 0, LH - 1); return (j * LW + i) * 4; };
+export let gmask, gmData; const GW = 4096, GH = Math.round(GW * (W.z1 - W.z0) / (W.x1 - W.x0)), GP = GW / (W.x1 - W.x0);
+export const gmAt = (x, z) => { const i = clamp(Math.floor((x - W.x0) * GP), 0, GW - 1), j = clamp(Math.floor((z - W.z0) * GP), 0, GH - 1); return (j * GW + i) * 4; };
+export const isFree = (x, z) => { const o = gmAt(x, z); return gmData[o] + gmData[o + 1] + gmData[o + 2] < 40 && land[landAt(x, z) + 2] < 40; }; // unpaved & unbuilt
+export function initGlobal() {
+  let c = document.createElement('canvas'); c.width = LW; c.height = LH; let g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#000'; g.fillRect(0, 0, LW, LH); g.setTransform(LP, 0, 0, LP, -W.x0 * LP, -W.z0 * LP);
+  const as = MAP.a.filter(a => a.z >= 0 || a.k === 'water').sort((p, q) => p.z - q.z);
+  for (const a of as) { const col = { forest: '#ff0000', scrub: '#c00000', field: '#00ff00', meadow: '#00b000', allot: '#005000', grass: '#000000', pitch: '#000000', parkland: null, water: '#0000ff' }[a.k]; if (!col) continue; poly(g, a); g.fillStyle = col; g.fill('evenodd'); }
+  g.fillStyle = '#0000ff'; g.strokeStyle = '#0000ff'; g.lineWidth = 1.2; for (const b of MAP.b) { line(g, b.p); g.closePath(); g.fill(); g.stroke(); }
+  land = g.getImageData(0, 0, LW, LH).data; landCv = new THREE.CanvasTexture(c); landCv.flipY = false; landCv.minFilter = THREE.LinearMipmapLinearFilter;
+  c = document.createElement('canvas'); c.width = GW; c.height = GH; g = c.getContext('2d', { willReadFrequently: true }); paint(g, W.x0, W.z0, W.x1, W.z1, GP);
+  gmData = g.getImageData(0, 0, GW, GH).data; gmask = new THREE.CanvasTexture(c); gmask.flipY = false; gmask.anisotropy = 8; gmask.minFilter = THREE.LinearMipmapLinearFilter;
+}
+
+// ---------------------------------------------------------------- ground material
+let arrays;
+function groundMat(mask, near) {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
+  const un = { tM: { value: mask }, tL: { value: landCv }, tA: { value: arrays.alb }, tN: { value: arrays.nrm }, tNo: U.noise, uWet: U.wet, uNear: U.near, uO: { value: new THREE.Vector4() }, uW: { value: new THREE.Vector4(W.x0, W.z0, 1 / (W.x1 - W.x0), 1 / (W.z1 - W.z0)) } };
+  m.userData.un = un;
+  m.onBeforeCompile = s => {
+    Object.assign(s.uniforms, un);
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=(modelMatrix*vec4(position,1.)).xyz;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vW; uniform sampler2D tM,tL,tNo; uniform mediump sampler2DArray tA,tN; uniform float uWet; uniform vec4 uNear,uO,uW;
+vec4 gA; vec4 gN; float gRough; float gPud;
+void addL(float w,float l,vec2 p,float sc){ if(w<.012) return; vec2 q=p*sc; vec2 dx=dFdx(p)*sc,dy=dFdy(p)*sc; vec4 a=textureGrad(tA,vec3(q,l),dx,dy); vec4 n=textureGrad(tN,vec3(q,l),dx,dy); gA+=a*w; gN+=vec4(n.xy*2.-1.,n.zw)*w; }
+`).replace('#include <map_fragment>', `
+ vec2 P=vW.xz; ${near ? '' : 'if(P.x>uNear.x&&P.x<uNear.z&&P.y>uNear.y&&P.y<uNear.w) discard;'}
+ vec2 uvG=(P-uW.xy)*uW.zw; vec3 mk=texture2D(tM,${near ? '(P-uO.xy)*uO.z' : 'uvG'}).rgb; vec4 ld=texture2D(tL,uvG);
+ float outside=step(.0,max(max(-uvG.x,uvG.x-1.),max(-uvG.y,uvG.y-1.))); if(outside>.5){ mk=vec3(0.); ld=vec4(smoothstep(.45,.55,texture2D(tNo,P*.0003).r),1.,0.,1.);} 
+ float mr=min(min(mk.r,mk.g),mk.b); vec3 w=mk-mr; float st=min(w.g,w.b); w.g-=st; w.b-=st; float sa=min(w.r,w.b); w.r-=sa; w.b-=sa; float cu=min(w.r,w.g); w.r-=cu; w.g-=cu;
+ float gr=clamp(1.-(w.r+w.g+w.b+st+sa+cu+mr),0.,1.);
+ vec4 no=texture2D(tNo,P*.021), nl=texture2D(tNo,P*.0043);
+ float ff=gr*smoothstep(.25,.7,ld.r+(no.g-.5)*.5); float gg=gr-ff;
+ gA=vec4(0.); gN=vec4(0.);
+ addL(w.r+mr,0.,P,.31); addL(w.g,1.,P,.357); addL(w.b,2.,P,.45); addL(st,3.,P,.62); addL(gg,4.,P,.38); addL(ff,5.,P,.33); addL(sa,6.,P,.4); addL(cu,7.,P,.8);
+ float dist=length(vW-cameraPosition);
+ vec3 c=gA.rgb;
+ c=mix(c,mix(vec3(dot(c,vec3(.33))),c,.82)*vec3(1.08,1.,.95),gg);
+ float hard=w.r+mr+w.g+st+cu; c*=mix(1.,.8+.4*nl.r,.7)*mix(1.,.86+.28*no.r,.8);
+ c=mix(c,c*vec3(1.35,1.18,.62)*(.9+.5*nl.g),gg*smoothstep(.3,1.,ld.g)); // dry meadow / field
+ c=mix(c,c*vec3(1.22,1.1,.8),gg*smoothstep(.5,.72,nl.b+.2*no.g)*.6);
+ c*=mix(1.,.72+.28*smoothstep(.35,.6,texture2D(tNo,P*.11).g),w.r*.45);
+ c=mix(c,vec3(.74,.74,.71)*(.75+.3*no.b),mr*smoothstep(.22,.42,gA.a+.12*no.g)*.92);
+ float pud=uWet*hard*smoothstep(.52,.66,texture2D(tNo,P*.047).g+.22*(nl.r-.5)-gA.a*.12); gPud=pud;
+ c*=mix(1.,.52,uWet*(hard+.6*(1.-hard))); c=mix(c,c*.6,pud);
+ diffuseColor.rgb=c; float aoG=mix(1.,gN.a,.8*(1.-smoothstep(20.,90.,dist)));
+ diffuseColor.rgb*=aoG;
+`).replace('#include <roughnessmap_fragment>', `float roughnessFactor=clamp(gN.z,.05,1.); roughnessFactor=mix(roughnessFactor,mix(roughnessFactor*.55,.36,.5),uWet*hard); roughnessFactor=mix(roughnessFactor,.04,pud);`)
+      .replace('#include <normal_fragment_maps>', `{ vec3 wn=inverseTransformDirection(normal,viewMatrix); vec2 nn=gN.xy*mix(1.,.45,gg)*(1.-smoothstep(8.,55.,dist))*(1.-pud*.95)*mix(1.,.6,uWet*hard); wn=normalize(vec3(wn.x+nn.x,wn.y,wn.z+nn.y)); normal=normalize((viewMatrix*vec4(wn,0.)).xyz); }`);
+  };
+  m.customProgramCacheKey = () => 'ground' + near;
+  return m;
+}
+
+// ---------------------------------------------------------------- streaming near chunks
+const CH = 128, CR = 1024, R = 2, NV = 32;
+export const ATL = 1536; // toroidal cpu/gpu surface atlas, 2 texels per metre, repeats every 768 m
+export const atlas = new Uint8Array(ATL * ATL * 4);
+export let atlasTex, heightTex;
+export function surfaceAt(x, z) { const i = ((Math.floor(x * 2) % ATL) + ATL) % ATL, j = ((Math.floor(z * 2) % ATL) + ATL) % ATL, o = (j * ATL + i) * 4; return atlas[o + 1]; } // 0 grass 1 asphalt 2 paving 3 gravel 4 sett 5 sand 6 kerb
+export class Terrain {
+  constructor(scene, arr, onChunk) {
+    arrays = arr; this.group = new THREE.Group(); scene.add(this.group); this.onChunk = onChunk;
+    atlasTex = new THREE.DataTexture(atlas, ATL, ATL); atlasTex.wrapS = atlasTex.wrapT = THREE.RepeatWrapping; atlasTex.magFilter = THREE.LinearFilter; atlasTex.minFilter = THREE.LinearFilter; atlasTex.needsUpdate = true;
+    heightTex = new THREE.DataTexture(H, NX, NZ, THREE.RedFormat, THREE.FloatType); heightTex.needsUpdate = true;
+    this.slots = []; for (let i = 0; i < (2 * R + 1) ** 2; i++) this.slots.push(this.slot());
+    const small = document.createElement('canvas'); small.width = small.height = 256; this.sm = small.getContext('2d', { willReadFrequently: true });
+    this.far(); this.waterMeshes(); this.deckMeshes(); this.cx = 1e9; this.queue = [];
+  }
+  slot() {
+    const cv = document.createElement('canvas'); cv.width = cv.height = CR; const ctx = cv.getContext('2d'); const tex = new THREE.CanvasTexture(cv); tex.flipY = false; tex.anisotropy = 12; tex.minFilter = THREE.LinearMipmapLinearFilter;
+    const mat = groundMat(tex, true), g = new THREE.BufferGeometry(), n = NV + 3; // +skirt ring
+    const pos = new Float32Array(n * n * 3), nor = new Float32Array(n * n * 3), idx = []; for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) { const a = j * n + i; idx.push(a, a + n, a + 1, a + 1, a + n, a + n + 1); }
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); g.setIndex(idx);
+    const mesh = new THREE.Mesh(g, mat); mesh.receiveShadow = true; mesh.visible = false; this.group.add(mesh); return { ctx, tex, mat, mesh, key: null };
+  }
+  fill(s, cx, cz) {
+    s.key = cx + ',' + cz; const x0 = cx * CH, z0 = cz * CH, n = NV + 3, p = s.mesh.geometry.attributes.position.array, no = s.mesh.geometry.attributes.normal.array;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const ii = clamp(i - 1, 0, NV), jj = clamp(j - 1, 0, NV), sk = ii !== i - 1 || jj !== j - 1, x = x0 + ii * CH / NV, z = z0 + jj * CH / NV, o = (j * n + i) * 3;
+      p[o] = x; p[o + 1] = heightAt(x, z) - (sk ? 1.2 : 0); p[o + 2] = z; const e = 3, dx = heightAt(x + e, z) - heightAt(x - e, z), dz = heightAt(x, z + e) - heightAt(x, z - e), q = 1 / Math.hypot(dx, 2 * e, dz); no[o] = -dx * q; no[o + 1] = 2 * e * q; no[o + 2] = -dz * q;
+    }
+    s.mesh.geometry.attributes.position.needsUpdate = s.mesh.geometry.attributes.normal.needsUpdate = true; s.mesh.geometry.computeBoundingSphere();
+    paint(s.ctx, x0, z0, x0 + CH, z0 + CH, CR / CH); s.tex.needsUpdate = true; s.mat.userData.un.uO.value.set(x0, z0, 1 / CH, 0); s.mesh.visible = true;
+    // cpu + gpu surface atlas
+    this.sm.setTransform(1, 0, 0, 1, 0, 0); this.sm.drawImage(s.ctx.canvas, 0, 0, 256, 256); const d = this.sm.getImageData(0, 0, 256, 256).data; const ax = (((cx * 256) % ATL) + ATL) % ATL, az = (((cz * 256) % ATL) + ATL) % ATL;
+    for (let j = 0; j < 256; j++) for (let i = 0; i < 256; i++) {
+      const o = (j * 256 + i) * 4, r = d[o], g = d[o + 1], b = d[o + 2], mx = Math.max(r, g, b), t = ((az + j) * ATL + ax + i) * 4; const L = landAt(x0 + i / 2, z0 + j / 2);
+      const gr = land[L + 2] > 100 ? 0 : clamp(255 - mx * 2.2, 0, 255); atlas[t] = gr; const R1 = r > 100, G1 = g > 100, B1 = b > 100;
+      atlas[t + 1] = R1 && G1 && B1 ? 1 : G1 && B1 ? 4 : R1 && B1 ? 5 : R1 && G1 ? 6 : R1 ? 1 : G1 ? 2 : B1 ? 3 : 0; atlas[t + 2] = land[L + 1]; atlas[t + 3] = land[L];
+    }
+    atlasTex.needsUpdate = true; this.onChunk?.(x0, z0);
+  }
+  update(x, z, sync) {
+    const cx = Math.floor(x / CH), cz = Math.floor(z / CH);
+    if (cx !== this.cx || cz !== this.cz) {
+      this.cx = cx; this.cz = cz; const need = []; for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) need.push([cx + i, cz + j, i * i + j * j]);
+      const keys = new Set(need.map(q => q[0] + ',' + q[1])); this.free = this.slots.filter(s => !keys.has(s.key)); const have = new Set(this.slots.map(s => s.key)); this.queue = need.filter(q => !have.has(q[0] + ',' + q[1])).sort((a, b) => a[2] - b[2]);
+    }
+    let n = sync ? 99 : 1; while (n-- && this.queue.length) { const q = this.queue.shift(), s = this.free.pop(); if (!s) break; this.fill(s, q[0], q[1]); if (this.queue.length === 0) U.near.value.set((this.cx - R) * CH, (this.cz - R) * CH, (this.cx + R + 1) * CH, (this.cz + R + 1) * CH); else if (!sync) U.near.value.set(0, 0, 0, 0).setComponent(0, 0); }
+    if (this.queue.length) { // while streaming only hide far terrain under the block that is certainly loaded
+      U.near.value.set((this.cx - R + 1) * CH, (this.cz - R + 1) * CH, (this.cx + R) * CH, (this.cz + R) * CH); }
+  }
+  far() {
+    const xs = [], zs = []; for (const d of [4200, 2600, 1500, 800, 400, 180, 60]) xs.push(W.x0 - d); for (let x = W.x0; x < W.x1; x += 16) xs.push(x); xs.push(W.x1); for (const d of [60, 180, 400, 800, 1500, 2600, 4200]) xs.push(W.x1 + d);
+    for (const d of [4200, 2600, 1500, 800, 400, 180, 60]) zs.push(W.z0 - d); for (let z = W.z0; z < W.z1; z += 16) zs.push(z); zs.push(W.z1); for (const d of [60, 180, 400, 800, 1500, 2600, 4200]) zs.push(W.z1 + d);
+    const nx = xs.length, nz = zs.length, p = new Float32Array(nx * nz * 3), idx = []; let o = 0;
+    for (const z of zs) for (const x of xs) { const out = Math.max(W.x0 - x, x - W.x1, W.z0 - z, z - W.z1, 0); p[o++] = x; p[o++] = heightAt(x, z) - (out ? 0 : .12) + smooth(100, 3000, out) * (20 + 45 * tnoise(x / 900 + 50, z / 900 + 50, 1000)); p[o++] = z; }
+    for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) { const a = j * nx + i; idx.push(a, a + nx, a + 1, a + 1, a + nx, a + nx + 1); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setIndex(idx); g.computeVertexNormals(); const m = new THREE.Mesh(g, groundMat(gmask, false)); m.receiveShadow = true; m.frustumCulled = false; this.group.add(m);
+  }
+  waterMeshes() {
+    const mat = new THREE.MeshStandardMaterial({ color: 0x1a2a26, roughness: .06, metalness: .0, envMapIntensity: 1.25 }); this.waterMat = mat;
+    mat.onBeforeCompile = s => { s.uniforms.tNo = U.noise; s.uniforms.uT = U.time; s.uniforms.uWet = U.wet;
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=(modelMatrix*vec4(position,1.)).xyz;');
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vW; uniform sampler2D tNo; uniform float uT,uWet; float wh(vec2 p){ return texture2D(tNo,p*.045+uT*vec2(.006,.004)).r+.5*texture2D(tNo,p*.13-uT*vec2(.011,.006)).g+(.1+uWet*.35)*texture2D(tNo,p*.4+uT*vec2(-.03,.04)).b; }')
+        .replace('#include <normal_fragment_maps>', `{ vec2 p=vW.xz; float e=.25,h=wh(p); float d=length(vW-cameraPosition); float k=.34/(1.+d*.012); vec3 wn=normalize(vec3((h-wh(p+vec2(e,0.)))*k/e,1.,(h-wh(p+vec2(0.,e)))*k/e)); normal=normalize((viewMatrix*vec4(wn,0.)).xyz); }`); };
+    for (const w of waters) { const sh = new THREE.Shape(); for (let i = 0; i < w.o.length; i += 2) sh[i ? 'lineTo' : 'moveTo'](w.o[i], -w.o[i + 1]); for (const h of w.h || []) { const q = new THREE.Path(); for (let i = 0; i < h.length; i += 2) q[i ? 'lineTo' : 'moveTo'](h[i], -h[i + 1]); sh.holes.push(q); } const g = new THREE.ShapeGeometry(sh); g.rotateX(-Math.PI / 2); const m = new THREE.Mesh(g, mat); m.position.y = w.level; m.receiveShadow = true; this.group.add(m); }
+  }
+  deckMeshes() {
+    const top = new THREE.MeshStandardMaterial({ color: 0x6d6d70, roughness: .88 }), side = new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: .9 }), rail = new THREE.MeshStandardMaterial({ color: 0x3c4448, roughness: .5, metalness: .6 });
+    for (const d of decks) {
+      const T = [], Sd = [], Rl = []; const n = Math.max(6, Math.ceil(d.len / 3)), at = t => { const s = t * d.len; let k = 0; const m = d.L.length; while (k < m - 2 && d.L[k + 1] < s) k++; const f = (s - d.L[k]) / (d.L[k + 1] - d.L[k]), x = lerp(d.p[k * 2], d.p[k * 2 + 2], f), z = lerp(d.p[k * 2 + 1], d.p[k * 2 + 3], f); let dx = d.p[k * 2 + 2] - d.p[k * 2], dz = d.p[k * 2 + 3] - d.p[k * 2 + 1]; const q = Math.hypot(dx, dz); return [x, d.y(t), z, -dz / q, dx / q]; };
+      const quad = (A, a, b, c, e) => A.push(...a, ...b, ...c, ...a, ...c, ...e); const hw = d.w / 2;
+      for (let i = 0; i < n; i++) { const a = at(i / n), b = at((i + 1) / n), pt = (q, s, y) => [q[0] + q[3] * s, q[1] + y, q[2] + q[4] * s]; quad(T, pt(a, -hw, 0), pt(a, hw, 0), pt(b, hw, 0), pt(b, -hw, 0)); quad(Sd, pt(a, hw, -.6), pt(a, -hw, -.6), pt(b, -hw, -.6), pt(b, hw, -.6)); for (const s of [-1, 1]) { const A = [pt(a, s * hw, -.6), pt(a, s * hw, .12), pt(b, s * hw, .12), pt(b, s * hw, -.6)]; quad(Sd, ...(s > 0 ? A.reverse() : A)); for (const y of [.35, .7, 1.05]) for (const o of [[0, 0, 0, .05], [-.025, .05, .025, .05]]) { const q = [pt(a, s * hw + o[0], y + o[1]), pt(a, s * hw + o[2], y + o[3]), pt(b, s * hw + o[2], y + o[3]), pt(b, s * hw + o[0], y + o[1])]; quad(Rl, ...q); } const P0 = pt(a, s * hw - .03, 0), P1 = pt(a, s * hw + .03, 0); quad(Rl, P0, P1, [P1[0], P1[1] + 1.1, P1[2]], [P0[0], P0[1] + 1.1, P0[2]]); } }
+      for (const [A, m] of [[T, top], [Sd, side], [Rl, rail]]) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(A, 3)); g.computeVertexNormals(); const M = m.clone(); M.side = THREE.DoubleSide; const me = new THREE.Mesh(g, M); me.castShadow = me.receiveShadow = true; this.group.add(me); }
+    }
+  }
+}
