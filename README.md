@@ -6,7 +6,9 @@ This is **lab 2 from TDDE10**, a Java course at Linköping University, turned in
 
 ## Play
 
-Download or clone the repo and open `index.html` in Chrome, Edge, Firefox or Safari. It is one self-contained file, so there is nothing to install. It needs WebGL 2 and a mouse and keyboard.
+**[Play in your browser](https://marcus-lindholm.github.io/student-i-linkoping/)**
+
+It runs in Chrome, Edge, Firefox or Safari on a computer, and needs WebGL 2 and a mouse and keyboard. To play offline, download `index.html` and open it. It is one self-contained file, so there is nothing to install.
 
 The goal: visit all four student spots in one night and collect a patch for your overall at each one.
 
