@@ -7,6 +7,7 @@ import { Nature } from './nature.js'; import { Props, layoutParking } from './pr
 import { Sky } from './sky.js'; import { Post } from './post.js'; import { initGraph, nearest } from './pathfind.js';
 import { locateVenues, buildExteriors, VENUES } from './venue.js'; import { Human, buildHuman } from './human.js'; import { campusExtras } from './campus.js'; import { lamps, lampGrid } from './props.js'; import { Bike } from './bike.js'; import { buildTunnels, tunnelLamps } from './tunnels.js'; import { Car } from './drive.js'; import { C30 } from './props.js';
 import { Player, keys, mouse, Outdoor } from './player.js'; import { Crowd } from './crowd.js'; import { UI, drawBase } from './ui.js'; import { Audio } from './audio.js'; import { Game } from './game.js';
+import { startFusk } from './fusk.js';
 const $ = q => document.querySelector(q), OV = ['#1f8f86', '#23439b', '#7a1f2b', '#e07b1a', '#2c2c30', '#5a2a80']; const LS = (() => { try { return JSON.parse(localStorage.getItem('sil') || '{}'); } catch { return {}; } })(); const save = () => { try { localStorage.setItem('sil', JSON.stringify(LS)); } catch { } };
 const HELP = `<dl><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Walk, or pedal, brake and steer</dd><dt><kbd>Shift</kbd></dt><dd>Run, or sprint out of the saddle</dd><dt><kbd>Space</kbd></dt><dd>Jump, or hard brake</dd><dt><kbd>F</kbd></dt><dd>Get on or off the bike</dd><dt><kbd>E</kbd></dt><dd>Enter, talk, order, take</dd><dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd>Drink or wear what you carry</dd><dt><kbd>G</kbd></dt><dd>Dance, press again for the next move</dd><dt><kbd>M</kbd></dt><dd>City map: set a route or teleport</dd><dt><kbd>B</kbd> <kbd>L</kbd></dt><dd>Bell, bike light</dd></dl>`;
 async function boot() {
@@ -39,6 +40,7 @@ async function boot() {
   await step(.95, 'Pumping the tyres'); quality(q); sky.update(game.hour, 0, cam.position, true); game.fade = 1; crowd.update(.016, p, true); 
   await Promise.race([r.compileAsync(scene, cam), new Promise(z => setTimeout(z, 15000))]); frame(.016); const gl = r.getContext(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); frame(.016); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); title(); $('#load').className = 'off';
   if (location.hash === '#dev') Object.assign(window, { __g: { r, scene, cam, ter, nat, props, sky, post, p, game, ui, crowd, frame, keys, T, U, VENUES, comp, Outdoor, quality, step: (s, dt = 1 / 60) => { for (let i = 0; i < s / dt; i++) { if (i % 6) { t += dt; p.update(dt, t); game.update(dt, t); if (!game.inside) crowd.update(dt, p); } else frame(dt); } } } });
+  if (location.hash === '#dev') startFusk();
   const loop = n => { requestAnimationFrame(loop); const dt = Math.min(.05, (n - last) / 1000); last = n; if (window.__g?.hold) return; frame(dt); }; requestAnimationFrame(loop);
 }
 boot();
