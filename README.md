@@ -68,5 +68,5 @@ The game was built with [Claude Code](https://claude.com/claude-code).
 
 - Streets, buildings, trees, doors and shop names: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, available under the ODbL. This covers `dist/map-data.js` and the copy inside `index.html`.
 - Elevation: © [Lantmäteriet](https://www.lantmateriet.se), Markhöjdmodell Nedladdning (CC BY 4.0), via [Mapterhorn](https://mapterhorn.com). Resampled to 2 m; the road surface above underpasses is rebuilt from the ground on either side.
-- The Campus Valla facades and the interiors are modelled by hand with public photos as reference. No photos are included. Room layouts and sizes are estimates, and most facades outside campus are generated.
+- The Campus Valla facades and the interiors are modelled by hand with public photos as reference. No photos are included. Flamman and Kårallen follow a regular's sketched floor plans; other room layouts, and all sizes, are estimates. Most facades outside campus are generated.
 - This is a hobby project. It is not affiliated with Linköping University or any of the venues, and the people in it are fictional.

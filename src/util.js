@@ -15,7 +15,7 @@ export const W = MAP.w;
 // campus ground from photos: Corson is a wide paved boulevard with plazas at Studenthuset, Zenit and Kårallen
 for (const r of MAP.r) if (r.nm === 'Corson') { r.w = 110; r.cy = 0; r.c = 14; r.s = 'paving_stones'; }
 for (const [x0, z0, x1, z1, s] of [[-736, 812, -697, 946, 'paving_stones'], [-736, 895, -632, 946, 'paving_stones'], [-726, 424, -701, 506, 'sett'], [-726, 398, -640, 426, 'paving_stones']]) MAP.a.push({ k: 'ped', s, o: [[x0 * 10, z0 * 10, x1 * 10, z0 * 10, x1 * 10, z1 * 10, x0 * 10, z1 * 10]] });
-MAP.a.push({ k: 'ped', s: 'paving_stones', o: [[7100, -7365, 7295, -7450, 7240, -7540, 7045, -7450]] }); // yard outside Flamman
+MAP.a.push({ k: 'ped', s: 'paving_stones', o: [[7100, -7365, 7369, -7499, 7314, -7589, 7045, -7450]] }); // yard outside Flamman
 const un = p => { const o = new Float32Array(p.length); for (let i = 0; i < p.length; i++) o[i] = p[i] / 10; return o; };
 for (const r of MAP.r) { r.p = un(r.p); r.w /= 10; r.bb = bbox(r.p); }
 for (const a of MAP.a) { a.o = a.o.map(un); if (a.h) a.h = a.h.map(un); a.bb = a.o.map(bbox).reduce((A, B) => [Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])]); }
