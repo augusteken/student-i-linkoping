@@ -10,7 +10,7 @@ This is **lab 2 from TDDE10**, a Java course at Linköping University, turned in
 
 It runs in Chrome, Edge, Firefox or Safari on a computer, and needs WebGL 2 and a mouse and keyboard. To play offline, download `index.html` and open it. It is one self-contained file, so there is nothing to install.
 
-The goal: visit all four student spots in one night and collect a patch for your overall at each one.
+The goal: visit all five student spots in one night and collect a patch for your overall at each one.
 
 ## Controls
 
@@ -32,7 +32,7 @@ The goal: visit all four student spots in one night and collect a patch for your
 
 | In the Java lab | In this game |
 | --- | --- |
-| `Location`, `OutdoorsArea`, `Room` | The streets of Linköping and four interiors: Kårallen, Ryds Herrgård, Kårhuset Kollektivet and Ågatan bar |
+| `Location`, `OutdoorsArea`, `Room` | The streets of Linköping and four interiors: Kårallen, Ryds Herrgård, Kårhuset Kollektivet and Ågatan bar (plus Flamman, which the lab did not have) |
 | `north`, `south`, `east`, `west` | Walking, biking, or teleporting from the map |
 | `Player` with 500 kr and a drink counter | The same starting money and counter; drinking makes the camera and the bike wobble |
 | `Item`, `Drink`, `WearableItem` | Beer 39 kr, GT 69 kr, Shot 89 kr, plus a cap and sunglasses to find |
@@ -41,7 +41,7 @@ The goal: visit all four student spots in one night and collect a patch for your
 | `Person` and `Guard` lines | The original Swedish dialogue |
 | Random weather outdoors | Rain or clear skies, with wet streets |
 
-New here: the patches, the bike, traffic and other students, day turning to night, dancing, and slowly sobering up. Wearing items also works now, which it never did in the lab because of a bug.
+New here: [Flamman](https://www.flamman.org), the student-run basement pub and nightclub on Västanågatan, with its own guard and cheaper bar. Also the patches, the bike, traffic and other students, day turning to night, dancing, and slowly sobering up. Wearing items also works now, which it never did in the lab because of a bug.
 
 The Java source is not included in this repo.
 
@@ -50,7 +50,7 @@ The Java source is not included in this repo.
 Plain JavaScript and [three.js](https://threejs.org). The models, textures, animations and sound are all generated in code; there are no asset files.
 
 - `src/terrain.js`, `src/buildings.js`, `src/campus.js`: the city, from map data
-- `src/interiors.js`, `src/venue.js`: the four rooms and their entrances
+- `src/interiors.js`, `src/venue.js`: the five rooms and their entrances
 - `src/player.js`, `src/bike.js`, `src/human.js`: movement, bike physics and character animation
 - `src/game.js`: the rules carried over from the lab
 

@@ -22,6 +22,7 @@ export const CAMPUS = {
   206016613: { st: 6, fl: 1, fh: 7, shape: 'gabled', col: '#b4b7ba', rc: '#8f9497', L: 'L' },
   3478642: { st: 6, fl: 1, fh: 4.3, shape: 'flat', col: '#cbc8bd', rc: '#b9b8b2', L: '' },
   25534514: { st: 10, fl: 2, fh: 4.6, shape: 'flat', col: '#858b90', rc: '#5c6266', L: 'Campushallen' },
+  178358483: { st: 19, fl: 3, fh: 2.95, shape: 'flat', col: '#6b5a50', rc: '#3a3a3b', L: '' }, // not campus: the Flamman student flats
 };
 const CX = -716; // Corson, the campus main walk, runs straight along this x
 export function campusExtras(scene, infos) {
