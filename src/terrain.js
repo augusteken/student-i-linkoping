@@ -88,7 +88,9 @@ export function paint(c, x0, z0, x1, z1, px) { // px = pixels per metre
   if (px > 3) for (const r of rs) if (r.c < 12 && surf(r.s, 'asphalt') === 'asphalt') { line(c, r.p); c.strokeStyle = K.kerb; c.lineWidth = r.w + .34; c.stroke(); }
   for (const r of rs) if (r.c < 14) { const m = surf(r.s, 'asphalt'); if (m === 'grass') continue; line(c, r.p); c.strokeStyle = K[m]; c.lineWidth = r.w; c.stroke(); }
   if (px > 2) {
-    c.lineCap = 'butt'; c.strokeStyle = K.mark;
+    c.lineCap = 'butt';
+    for (const r of rs) if (r.sh) for (const [col, w, d] of [[K.mark, r.w - 2.9, [1, 2]], [K.asphalt, r.w - 3.14, []]]) { line(c, r.p); c.strokeStyle = col; c.lineWidth = w; c.setLineDash(d); c.stroke(); } // dashed edge lines inside the shoulders
+    c.setLineDash([]); c.strokeStyle = K.mark;
     for (const r of rs) { // lane markings
       if (r.c <= 9 && !r.o && surf(r.s, 'asphalt') === 'asphalt') { line(c, r.p); c.lineWidth = .11; c.setLineDash([3, 3]); c.stroke(); }
       else if (r.c <= 9 && r.o && r.n >= 2) { line(c, r.p); c.lineWidth = .11; c.setLineDash([3, 6]); c.stroke(); }
@@ -97,7 +99,7 @@ export function paint(c, x0, z0, x1, z1, px) { // px = pixels per metre
     c.setLineDash([]); c.fillStyle = K.mark;
     xGrid.q(x0, z0, x1, z1, k => { if (k.k !== 1 || k.w < 4.5) return; c.save(); c.translate(k.x, k.z); c.rotate(k.a); for (let q = -k.w / 2 + .3; q < k.w / 2 - .3; q += 1) c.fillRect(-1.5, q, 3, .5); c.restore(); });
     // parking bays
-    for (const a of as) if (a.k === 'park' && a.bays) for (const b of a.bays) { c.save(); c.translate(b[0], b[1]); c.rotate(b[2]); c.fillRect(-2.5, -1.3, 5, .09); c.fillRect(-2.5, 1.21, 5, .09); c.restore(); }
+    for (const a of as) if (a.k === 'park' && a.bays) for (const b of a.bays) { c.save(); c.translate(b[0], b[1]); c.rotate(b[2]); for (const q of [-b[4] / 2, b[4] / 2 - .09]) c.fillRect(-b[3] / 2, q, b[3], .09); c.restore(); }
   }
 }
 // low-res land cover for grass length / forest floor / occupancy

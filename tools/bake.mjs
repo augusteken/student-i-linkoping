@@ -77,19 +77,20 @@ for (const e of els) {
   const c = HW.indexOf(t.highway); if (c < 0) continue;
   if (t.area === 'yes' || (closed(p) && (t.highway === 'platform') && t.area !== 'no')) { out.a.push({ k: 'ped', s: t.surface || 'paved', o: [ring(p)] }); continue; }
   let lanes = num(t.lanes), w = num(t.width), ow = t.oneway === 'yes' || t.junction === 'roundabout' ? 1 : 0;
-  const des = t.bicycle === 'designated';
+  const des = t.bicycle === 'designated'; let sh = 0; // paved shoulders outside town
   if (!w || w > 24) {
     if (c <= 1) w = c ? 5.5 : (lanes || 2) * 3.6 + 1.5;
+    else if (c <= 9 && num(t.maxspeed) >= 60 && t.shoulder !== 'no' && (lanes || 2) <= 2) { sh = 1; w = (lanes || (ow ? 1 : 2)) * 3.5 + (ow ? 2.6 : 3.4); }
     else if (c <= 7) w = lanes ? lanes * 3.4 + .4 : ow ? 4.2 : 7.2;
     else if (c <= 9) w = lanes ? lanes * 3.2 + .3 : ow ? 4 : 6.6;
-    else if (c <= 11) w = lanes ? Math.max(4, lanes * 2.9) : 5.6;
+    else if (c <= 11) w = lanes ? Math.max(4, lanes * 3.25) : 6;
     else if (c === 12) w = 6; else if (c === 13) w = t.service === 'parking_aisle' ? 5.5 : t.service === 'driveway' ? 3 : 4;
     else if (c === 14) w = 7; else if (c === 15) w = 3; else if (c === 16) w = t.footway === 'sidewalk' ? 2 : des ? 3 : 2; else if (c === 17) w = des || t.surface === 'asphalt' ? 3 : 1.6; else if (c === 18) w = 2.8; else w = 2.4;
   }
   const sw = { both: 3, left: 1, right: 2 }[t.sidewalk] || 0;
   const o = { c, w: dm(w), p };
   if (t.surface) o.s = t.surface;
-  if (ow) o.o = 1; if (lanes) o.n = lanes; if (sw) o.sw = sw;
+  if (ow) o.o = 1; if (lanes) o.n = lanes; if (sw) o.sw = sw; if (sh) o.sh = 1;
   if (t.bridge && t.bridge !== 'no') o.br = 1; if (t.tunnel) o.tu = t.tunnel === 'building_passage' ? 2 : 1;
   if (t.lit === 'yes') o.li = 1; if (des || c === 15) o.cy = 1; if (t.bicycle === 'no') o.nb = 1; if (t.name) o.nm = t.name; if (t.service) o.sv = t.service[0];
   if (t.footway === 'crossing' || t.path === 'crossing' || t.cycleway === 'crossing') o.x = 1;
@@ -132,7 +133,7 @@ for (const e of els) {
   let o, h = [];
   if (e.type === 'way') { const p = pts(e.geometry); if (!closed(p)) continue; o = [ring(p)]; } else { const r = relRings(e); o = r.outer; h = r.inner; }
   o = o.filter(inW); if (!o.length) continue;
-  out.a.push({ k, o, ...(h.length ? { h } : {}), ...(t.surface ? { s: t.surface } : {}), ...(t.name ? { n: t.name } : {}), ...(t.leaf_type ? { lt: t.leaf_type } : {}), ...(t.sport ? { sp: t.sport } : {}) });
+  out.a.push({ k, o, ...(h.length ? { h } : {}), ...(k === 'park' && /^(par|dia)/.test(t.orientation || '') ? { or: t.orientation[0] } : {}), ...(t.surface ? { s: t.surface } : {}), ...(t.name ? { n: t.name } : {}), ...(t.leaf_type ? { lt: t.leaf_type } : {}), ...(t.sport ? { sp: t.sport } : {}) });
 }
 // ---------- lines
 for (const e of els) {

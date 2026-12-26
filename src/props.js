@@ -1,24 +1,43 @@
 import * as THREE from 'three';
 import { MAP, W, rng, lerp, clamp, inPoly, area, Grid, hash, segDist } from './util.js';
-import { heightAt, groundAt, gmAt, gmData, land, landAt, isFree, rGrid } from './terrain.js';
+import { heightAt, groundAt, gmAt, gmData, land, landAt, isFree, rGrid, bGrid } from './terrain.js';
 import { infos, doors, balconies, wallGrid, addWall } from './buildings.js';
 import { U, canvasTex } from './textures.js'; import { trunks } from './nature.js'; import { roadside, wayGap } from './roadside.js';
 import { Kit } from './geo.js'; import { Stream } from './stream.js';
 const std = (o = {}) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .6, metalness: .1, ...o });
+export const C30 = { x: -595, z: 981.4, a: Math.PI }; // where the hidden car is parked (58.396181, 15.579778)
 export const carObs = new Grid(16); // parked car footprints for collision
 
 // ------------------------------------------------ parking bays (run before painting the ground)
-export const parked = [];
-export function layoutParking() {
-  const r = rng(12); for (const a of MAP.a) if (a.k === 'park') { a.bays = []; for (const p of a.o) {
-    let best = null; for (let i = 0; i < p.length; i += 2) { const j = (i + 2) % p.length, dx = p[j] - p[i], dz = p[j + 1] - p[i + 1], l = Math.hypot(dx, dz); if (!best || l > best.l) best = { l, c: dx / l, s: dz / l }; } const { c, s } = best; let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9; for (let k = 0; k < p.length; k += 2) { const u = p[k] * c + p[k + 1] * s, v = -p[k] * s + p[k + 1] * c; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
-    const Wd = v1 - v0, th = Math.atan2(s, c); const ins = (u, v, hu, hv) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].every(([q, w]) => { const U1 = u + q * hu, V1 = v + w * hv; return inPoly(p, U1 * c - V1 * s, U1 * s + V1 * c); });
-    const road = (x, z) => { let h = false; rGrid.q(x, z, x, z, q => { if (h || q.c > 13) return; for (let k = 0; k + 3 < q.p.length; k += 2) if (segDist(x, z, q.p[k], q.p[k + 1], q.p[k + 2], q.p[k + 3]).d < q.w / 2 + 1.1) { h = true; return; } }); return h; };
-    const put = (u, v, ang) => { const x = u * c - v * s, z = u * s + v * c; if (x < W.x0 || x > W.x1 || z < W.z0 || z > W.z1) return; if (ang === th ? false : road(x, z)) return; if (ang !== th) a.bays.push([x, z, ang]); if (r() < .52) parked.push(x, 0, z, -ang + (r() < .5 ? Math.PI : 0) + (r() - .5) * .05, 1, r(), Math.floor(r() * 3)); };
-    if (Wd < 3.6) { for (let u = u0 + 3; u < u1 - 2.5; u += 5.9) if (ins(u, (v0 + v1) / 2, 1.8, .6)) put(u, (v0 + v1) / 2, th); continue; }
-    const rows = []; if (Wd < 8) rows.push(v0 + Math.min(2.6, Wd / 2)); else for (let v = v0 + 2.6; v < v1 - 2; v += 0) { rows.push(v); if (rows.length % 2) v += 11; else v += 5.1; }
-    for (const v of rows) for (let u = u0 + 1.6; u < u1 - 1; u += 2.6) if (ins(u, v, 1.1, 2.1)) put(u, v, th + Math.PI / 2);
-  } }
+export const parked = []; const BL = 5, BW = 2.55; // bay size
+export function layoutParking() { // rows follow the mapped parking aisles; lots without aisles follow the street or their longest side
+  const r = rng(12), done = new Grid(16), trees = new Grid(16), T = MAP.p.tree || []; for (let i = 0; i < T.length; i++) if (i % 3 === 0) { const x = T[i] / 10, z = T[i + 1] / 10; trees.add([x, z, x, z], [x, z]); }
+  const lanes = []; for (const q of MAP.r) if (q.c >= 12 && q.c <= 13 && q.tu !== 1) lanes.push(q);
+  for (const a of MAP.a) if (a.k === 'park') { a.bays = []; if (a.bb[2] < W.x0 || a.bb[0] > W.x1 || a.bb[3] < W.z0 || a.bb[1] > W.z1) continue;
+    const inside = (x, z) => a.o.some(p => inPoly(p, x, z)) && !(a.h || []).some(p => inPoly(p, x, z));
+    const onRoad = (x, z) => { let h = false; rGrid.q(x, z, x, z, q => { if (h || q.c > 13 || q.tu === 1) return; for (let k = 0; k + 3 < q.p.length; k += 2) if (segDist(x, z, q.p[k], q.p[k + 1], q.p[k + 2], q.p[k + 3]).d < q.w / 2 - .15) { h = true; return; } }); return h; };
+    const inHouse = (x, z) => { let h = false; bGrid.q(x, z, x, z, b => { if (!h && b.k !== 'part' && b.k !== 'roof' && inPoly(b.p, x, z)) h = true; }); return h; };
+    // centre x,z; the car stands along direction (dx,dz), l long and w wide
+    const put = (x, z, dx, dz, l = BL, w = BW) => {
+      if (x < W.x0 || x > W.x1 || z < W.z0 || z > W.z1) return false; const pt = (u, v) => [x + dx * u - dz * v, z + dz * u + dx * v];
+      for (const u of [-.42, 0, .42]) for (const v of [-.4, 0, .4]) { const [X, Z] = pt(u * l, v * w); if (!inside(X, Z) || onRoad(X, Z) || inHouse(X, Z)) return false; }
+      let hit = false; const R = l / 2; done.q(x - R * 2, z - R * 2, x + R * 2, z + R * 2, b => { if (hit) return; for (const [A, B] of [[[x, z, dx, dz, l, w], b], [b, [x, z, dx, dz, l, w]]]) for (const u of [-.46, -.2, 0, .2, .46]) for (const v of [-.42, 0, .42]) { const X = A[0] + A[2] * u * A[4] - A[3] * v * A[5] - B[0], Z = A[1] + A[3] * u * A[4] + A[2] * v * A[5] - B[1]; if (Math.abs(X * B[2] + Z * B[3]) < B[4] / 2 - .06 && Math.abs(-X * B[3] + Z * B[2]) < B[5] / 2 - .06) { hit = true; return; } } }); if (hit) return false;
+      trees.q(x - 3, z - 3, x + 3, z + 3, t => { const X = t[0] - x, Z = t[1] - z; if (Math.abs(X * dx + Z * dz) < l / 2 - .7 && Math.abs(-X * dz + Z * dx) < w / 2 - .3) hit = true; }); if (hit) return false;
+      done.add([x - R, z - R, x + R, z + R], [x, z, dx, dz, l, w]); const ang = Math.atan2(dz, dx); a.bays.push([x, z, ang, l, w]); if (!(Math.hypot(x - C30.x, z - C30.z) < 2.2) && r() < .52) parked.push(x, 0, z, -ang + (r() < .5 ? Math.PI : 0) + (r() - .5) * .05, 1, r(), Math.floor(r() * 3)); return true; };
+    // aisles: every drivable way that runs inside the lot, the most common direction first
+    const segs = []; for (const q of lanes) { if (q.bb[0] > a.bb[2] || q.bb[2] < a.bb[0] || q.bb[1] > a.bb[3] || q.bb[3] < a.bb[1]) continue; for (let k = 0; k + 3 < q.p.length; k += 2) { const ax = q.p[k], az = q.p[k + 1], ex = q.p[k + 2] - ax, ez = q.p[k + 3] - az, L = Math.hypot(ex, ez); if (L < 2) continue; let n = 0; for (const t of [.1, .3, .5, .7, .9]) if (inside(ax + ex * t, az + ez * t)) n++; if (n > 1) segs.push({ ax, az, dx: ex / L, dz: ez / L, L, h: q.w / 2, n: n / 5, p: q.sv === 'p' }); } }
+    const par = (s, t) => Math.abs(s.dx * t.dx + s.dz * t.dz) > .94; for (const s of segs) s.g = segs.reduce((v, t) => v + (par(s, t) ? t.L * t.n * (t.p ? 1 : .6) : 0), 0); segs.sort((s, t) => t.g - s.g || t.L - s.L);
+    const rows = or => { for (const s of segs) for (const sd of [1, -1]) { const nx = -s.dz * sd, nz = s.dx * sd, off = s.h + .1 + (or === 'p' ? 1.15 : BL / 2), st = or === 'p' ? 5.8 : or === 'd' ? 3 : BW; for (let d = st / 2; d < s.L + st * .3; d += st) { const x = s.ax + s.dx * d + nx * off, z = s.az + s.dz * d + nz * off; if (or === 'p') put(x, z, s.dx, s.dz, 5.6, 2.2); else if (or === 'd') { const c = Math.SQRT1_2; put(x, z, (nx + s.dx) * c, (nz + s.dz) * c, 4.6, 2.3); } else put(x, z, nx, nz); } } };
+    rows(a.or); if (a.bays.length < 2 && a.or !== 'p') rows('p'); // strips too narrow for full bays
+    if (a.bays.length > 1) continue;
+    for (const p of a.o) { // no aisle: line up with the nearest street, else with the longest side
+      let best = null; for (let i = 0; i < p.length; i += 2) { const j = (i + 2) % p.length, dx = p[j] - p[i], dz = p[j + 1] - p[i + 1], l = Math.hypot(dx, dz); if (!best || l > best.l) best = { l, c: dx / l, s: dz / l }; }
+      let nr = null; const mx = (a.bb[0] + a.bb[2]) / 2, mz = (a.bb[1] + a.bb[3]) / 2; if (Math.abs(area(p)) < 420) rGrid.q(mx - 9, mz - 9, mx + 9, mz + 9, q => { if (q.c > 13 || q.tu === 1) return; for (let k = 0; k + 3 < q.p.length; k += 2) { const s = segDist(mx, mz, q.p[k], q.p[k + 1], q.p[k + 2], q.p[k + 3]), L = Math.hypot(q.p[k + 2] - q.p[k], q.p[k + 3] - q.p[k + 1]); if (L > 3 && s.d < 9 + q.w / 2 && (!nr || s.d < nr.d)) nr = { d: s.d, c: (q.p[k + 2] - q.p[k]) / L, s: (q.p[k + 3] - q.p[k + 1]) / L }; } }); if (nr) best = nr;
+      const { c, s } = best; let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9; for (let k = 0; k < p.length; k += 2) { const u = p[k] * c + p[k + 1] * s, v = -p[k] * s + p[k + 1] * c; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); } const Wd = v1 - v0, at = (u, v) => [u * c - v * s, u * s + v * c];
+      if (a.or === 'p' || Wd < 3.9) { for (let u = u0 + 2.9; u < u1 - 2.2; u += 5.8) put(...at(u, (v0 + v1) / 2), c, s, 5.2, Math.min(2.2, Wd - .1)); continue; }
+      const vs = []; if (Wd < 10.5) vs.push(v0 + Math.min(BL / 2 + .1, Wd / 2)); else for (let v = v0 + BL / 2 + .1; v < v1 - BL / 2 + .3;) { vs.push(v); v += vs.length % 2 ? 11.2 : BL; } const l = Math.min(BL, Wd - .1); for (const v of vs) for (let u = u0 + BW / 2; u < u1 - 1; u += BW) put(...at(u, v), -s, c, l);
+      if (!a.bays.length) for (let u = u0 + BW / 2; u < u1 - 1; u += BW) put(...at(u, (v0 + v1) / 2), -s, c, l); if (!a.bays.length) for (let u = u0 + 2.9; u < u1 - 2.2; u += 5.8) put(...at(u, (v0 + v1) / 2), c, s, 5.2, 2.2); // roads along the edges: one row in the middle
+    } }
 }
 // ------------------------------------------------ car model (lofted body)
 export function carGeo(kind) { // 0 hatch, 1 wagon (V70-ish), 2 sedan ; faces +x
