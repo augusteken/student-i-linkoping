@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { MAP, W, clamp, lerp, rng, area, bbox, Grid, segDist, inPoly, hash } from './util.js';
-import { heightAt, rGrid, CENTER } from './terrain.js';
+import { heightAt, deckAt, rGrid, CENTER } from './terrain.js';
 import { U } from './textures.js'; import { CAMPUS } from './campus.js';
 
 // Style: 0 old-town plaster, 1 brick, 2 timber house, 3 concrete/plaster slab block, 4 metal over beige (Kårallen/campus), 5 curtain-wall glass, 6 industrial sheet, 7 cathedral stone, 8 garage/shed, 9 manor
@@ -50,6 +50,7 @@ export function buildAll(shops, onProgress) {
   const shopG = new Grid(24); for (const s of shops) shopG.add([s[0] / 10, s[1] / 10, s[0] / 10, s[1] / 10], s);
   const skipOutline = new Set([28178610]); // cathedral: use its mapped parts instead
   for (const b of MAP.b) {
+    if (Math.abs(area(b.p)) < 200 && !(b.l > 0) && (deckAt((b.bb[0] + b.bb[2]) / 2, (b.bb[1] + b.bb[3]) / 2) !== null || Array.from({ length: b.p.length / 2 }, (_, i) => deckAt(b.p[i * 2], b.p[i * 2 + 1])).some(d => d !== null))) continue; // stores under bridges
     if (skipOutline.has(b.id)) { addWalls(b.p, heightAt(1602, -695), 40); continue; }
     if (b.part && !(b.H > 30)) continue;
     let p = cleanRing(b.p); if (area(p) < 0) { const q = []; for (let i = p.length - 2; i >= 0; i -= 2) q.push(p[i], p[i + 1]); p = q; } // now positive area in x,z (z down)

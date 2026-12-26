@@ -2,59 +2,64 @@ import * as THREE from 'three';
 import { MAP, W, clamp, lerp, smooth, Grid, inPoly, segDist, area, bbox, hash, tnoise } from './util.js';
 import { U } from './textures.js';
 
-// ---------------------------------------------------------------- heightfield (4 m grid)
-const S = 4, NX = Math.floor((W.x1 - W.x0) / S) + 1, NZ = Math.floor((W.z1 - W.z0) / S) + 1;
+// ---------------------------------------------------------------- heightfield (2 m grid from the laser scan)
+const S = MAP.dem.s, NX = MAP.dem.nx, NZ = MAP.dem.nz; export const HS = S;
 const H = new Float32Array(NX * NZ);
 export const waters = []; // {o,h,level,bb}
 export const decks = [];
-const dem = (() => { const b = atob(MAP.dem.d), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new Int16Array(u.buffer); })();
-function demAt(x, z) { // cubic B-spline: smooth, no creases
-  const { s, nx, nz } = MAP.dem, fx = clamp((x - W.x0) / s, 0, nx - 1.001), fz = clamp((z - W.z0) / s, 0, nz - 1.001), i = Math.floor(fx), j = Math.floor(fz), a = fx - i, b = fz - j;
-  const w = t => [(1 - t) ** 3 / 6, (3 * t ** 3 - 6 * t * t + 4) / 6, (-3 * t ** 3 + 3 * t * t + 3 * t + 1) / 6, t ** 3 / 6], wx = w(a), wz = w(b); let v = 0;
-  for (let q = 0; q < 4; q++) for (let p = 0; p < 4; p++) v += wx[p] * wz[q] * dem[clamp(j + q - 1, 0, nz - 1) * nx + clamp(i + p - 1, 0, nx - 1)];
-  return v / 100;
+export async function loadHeights() { // deflated differences to the neighbours, low bytes first, then high bytes
+  const D = MAP.dem, b = atob(D.d), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); D.d = null;
+  const r = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()), n = NX * NZ, q = new Int32Array(n);
+  for (let j = 0, o = 0; j < NZ; j++) for (let i = 0; i < NX; i++, o++) { const z = r[o] | r[o + n] << 8, d = z & 1 ? -(z + 1 >> 1) : z >> 1; q[o] = d + (!i ? (j ? q[o - NX] : 0) : !j ? q[o - 1] : q[o - 1] + q[o - NX] - q[o - NX - 1]); H[o] = q[o] * D.q + D.min; }
 }
 export function heightAt(x, z) {
   const fx = clamp((x - W.x0) / S, 0, NX - 1.001), fz = clamp((z - W.z0) / S, 0, NZ - 1.001), i = Math.floor(fx), j = Math.floor(fz), a = fx - i, b = fz - j, o = j * NX + i;
   return (H[o] * (1 - a) + H[o + 1] * a) * (1 - b) + (H[o + NX] * (1 - a) + H[o + NX + 1] * a) * b;
 }
 const deckGrid = new Grid(64);
-export function deckAt(x, z) { let r = null; deckGrid.q(x, z, x, z, d => { for (let i = 0; i + 3 < d.p.length; i += 2) { const s = segDist(x, z, d.p[i], d.p[i + 1], d.p[i + 2], d.p[i + 3]); if (s.d < d.w / 2 + .15) { const t = (d.L[i / 2] + s.t * (d.L[i / 2 + 1] - d.L[i / 2])) / d.len, y = d.y(t); if (r === null || y > r) r = y; } } }); return r; }
-export function groundAt(x, z) { const h = heightAt(x, z), d = deckAt(x, z); return d !== null && d > h ? d : h; }
+export function deckAt(x, z, below = 1e9) { let r = null; deckGrid.q(x, z, x, z, d => { for (let i = 0; i + 3 < d.p.length; i += 2) { const s = segDist(x, z, d.p[i], d.p[i + 1], d.p[i + 2], d.p[i + 3]); if (s.d < d.w / 2 + .15) { const t = (d.L[i / 2] + s.t * (d.L[i / 2 + 1] - d.L[i / 2])) / d.len, y = d.y(t); if (y <= below && (r === null || y > r)) r = y; } } }); return r; }
+// ---- underpasses: the terrain keeps the road on top, the tunnel lies underneath and its mouths are cut out of the ground
+export const tunnels = (MAP.tun || []).map((t, id) => { const p = Float32Array.from(t.p, v => v / 10), L = [0]; for (let i = 2; i < p.length; i += 2) L.push(L[L.length - 1] + Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1])); const len = L[L.length - 1]; return { id, p, L, len, hw: t.w / 20, e: t.e, f: t.f.map(v => v / 100), c: t.c, bb: bbox(p) }; });
+const tunGrid = new Grid(64); for (const t of tunnels) tunGrid.add([t.bb[0] - 6, t.bb[1] - 6, t.bb[2] + 6, t.bb[3] + 6], t);
+export const tunFloor = (t, s) => { const n = t.f.length - 1, f = clamp(s / t.len, 0, .99999) * n, i = Math.floor(f); return lerp(t.f[i], t.f[i + 1], f - i); };
+export function tunAt(x, z, m = 0) { let r = null; tunGrid.q(x, z, x, z, t => { for (let i = 0; i + 3 < t.p.length; i += 2) { const ax = t.p[i], az = t.p[i + 1], l = t.L[i / 2 + 1] - t.L[i / 2], dx = (t.p[i + 2] - ax) / l, dz = (t.p[i + 3] - az) / l, k = (x - ax) * dx + (z - az) * dz, u = -(x - ax) * dz + (z - az) * dx; if (k < 0 && !(i > 0 && k > -t.hw) || k > l && !(i + 5 < t.p.length && k < l + t.hw) || Math.abs(u) > t.hw + m) continue; const s = t.L[i / 2] + clamp(k, 0, l); const q = Math.abs(u) + Math.max(0, -k, k - l) * 20; if (!r || q < r.q) r = { q, t, s, u, y: tunFloor(t, s), lid: s >= t.e && s <= t.len - t.e }; } }); return r; }
+// ground under (x, z). With y: the surface someone at height y stands on, so you can be under a road or on it
+export function groundAt(x, z, y) {
+  const h = heightAt(x, z), t = tunAt(x, z); let g = t && !t.lid ? t.y : h; if (y === undefined) { const d = deckAt(x, z); return d !== null && d > g ? d : g; }
+  if (t && t.lid && y < h - 1.3) return t.y; const d = deckAt(x, z, y + 1.1); return d !== null && d > g ? d : g;
+}
+export function tunRoof(t, s) { // straight ceiling, everywhere below the road
+  if (!t.rf) { const at = (s, u) => { let k = 0; while (k < t.L.length - 2 && s > t.L[k + 1]) k++; const l = t.L[k + 1] - t.L[k], dx = (t.p[k * 2 + 2] - t.p[k * 2]) / l, dz = (t.p[k * 2 + 3] - t.p[k * 2 + 1]) / l, d = s - t.L[k]; return heightAt(t.p[k * 2] + dx * d - dz * u, t.p[k * 2 + 1] + dz * d + dx * u); }; const r = s => Math.min(at(s, 0), at(s, -t.hw), at(s, t.hw)) - .42, a = t.e, b = t.len - t.e, A = r(a), B = r(b); let m = 0; for (let i = 0; i <= 20; i++) m = Math.min(m, r(lerp(a, b, i / 20)) - lerp(A, B, i / 20)); t.rf = [Math.max(A + m, tunFloor(t, a) + 2.15), Math.max(B + m, tunFloor(t, b) + 2.15)]; }
+  return lerp(t.rf[0], t.rf[1], clamp((s - t.e) / (t.len - 2 * t.e)));
+}
+export function ceilAt(x, z, y) { const t = tunAt(x, z); if (t && t.lid && y < heightAt(x, z) - 1.3) return tunRoof(t.t, t.s); const d = deckAt(x, z); return d !== null && d > y + 1.4 && deckAt(x, z, y + 1.1) === null ? d - .65 : 1e9; }
 export function waterAt(x, z) { for (const w of waters) if (x > w.bb[0] && x < w.bb[2] && z > w.bb[1] && z < w.bb[3] && inPoly(w.o, x, z) && !(w.h || []).some(h => inPoly(h, x, z))) return w.level; return null; }
 
 export function initHeights() {
-  for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) H[j * NX + i] = demAt(W.x0 + i * S, W.z0 + j * S);
-  const base = H.slice(); const baseAt = (x, z) => { const i = clamp(Math.round((x - W.x0) / S), 0, NX - 1), j = clamp(Math.round((z - W.z0) / S), 0, NZ - 1); return base[j * NX + i]; };
-  for (const a of MAP.a) if (a.k === 'water') for (const o of a.o) {
-    const hs = []; for (let i = 0; i < o.length; i += 2) if (o[i] > W.x0 && o[i] < W.x1 && o[i + 1] > W.z0 && o[i + 1] < W.z1) hs.push(baseAt(o[i], o[i + 1]));
-    if (!hs.length) continue; hs.sort((p, q) => p - q); const A = Math.abs(area(o));
-    waters.push({ o, h: a.h, bb: bbox(o), level: hs[Math.floor(hs.length * (A > 8000 ? .3 : .15))] - (A > 8000 ? .9 : .35), big: A > 8000 });
-  }
   const setD = new Float32Array(NX * NZ).fill(1e9);
-  for (const w of waters) {
-    const B = w.big ? 26 : 9, i0 = clamp(Math.floor((w.bb[0] - B - W.x0) / S), 0, NX - 1), i1 = clamp(Math.ceil((w.bb[2] + B - W.x0) / S), 0, NX - 1), j0 = clamp(Math.floor((w.bb[1] - B - W.z0) / S), 0, NZ - 1), j1 = clamp(Math.ceil((w.bb[3] + B - W.z0) / S), 0, NZ - 1);
-    const rings = [w.o, ...(w.h || [])], segs = []; const g = new Grid(32);
-    for (const r of rings) for (let i = 0; i < r.length; i += 2) { const k = (i + 2) % r.length, s = [r[i], r[i + 1], r[k], r[k + 1]]; g.add([Math.min(s[0], s[2]), Math.min(s[1], s[3]), Math.max(s[0], s[2]), Math.max(s[1], s[3])], s); }
-    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const x = W.x0 + i * S, z = W.z0 + j * S; let d = B; g.q(x - B, z - B, x + B, z + B, s => { d = Math.min(d, segDist(x, z, ...s).d); });
-      const ins = inPoly(w.o, x, z) && !(w.h || []).some(h => inPoly(h, x, z)), o = j * NX + i;
-      if (ins) { H[o] = w.level - .35 - Math.min(1.6, d * .3); setD[o] = -1; }
-      else if (d < B && d < setD[o]) { setD[o] = d; H[o] = lerp(w.level + (w.big ? .55 : .2), base[o], smooth(0, B, d - 1)); }
-    }
+  for (const a of MAP.a) if (a.k === 'water') for (const o of a.o) { // the scan sees the water surface: use it as the level
+    const bb = bbox(o), A = Math.abs(area(o)), big = A > 8000, B = 6, i0 = clamp(Math.floor((bb[0] - B - W.x0) / S), 0, NX - 1), i1 = clamp(Math.ceil((bb[2] + B - W.x0) / S), 0, NX - 1), j0 = clamp(Math.floor((bb[1] - B - W.z0) / S), 0, NZ - 1), j1 = clamp(Math.ceil((bb[3] + B - W.z0) / S), 0, NZ - 1); if (i0 === i1 || j0 === j1) continue;
+    const rings = [o, ...(a.h || [])], g = new Grid(32), ins = [], hs = []; for (const r of rings) for (let i = 0; i < r.length; i += 2) { const k = (i + 2) % r.length, s = [r[i], r[i + 1], r[k], r[k + 1]]; g.add([Math.min(s[0], s[2]), Math.min(s[1], s[3]), Math.max(s[0], s[2]), Math.max(s[1], s[3])], s); }
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const x = W.x0 + i * S, z = W.z0 + j * S; if (inPoly(o, x, z) && !(a.h || []).some(h => inPoly(h, x, z))) { ins.push(j * NX + i); hs.push(H[j * NX + i]); } }
+    if (!hs.length) for (let i = 0; i < o.length; i += 2) hs.push(heightAt(o[i], o[i + 1])); const so = [...hs].sort((p, q) => p - q), level = so[Math.floor(so.length * (hs.length > 40 ? .4 : .2))], vary = ins.length > 40 && so[Math.floor(so.length * .93)] - so[Math.floor(so.length * .07)] > 1.5; // canal with locks: follows the ground
+    const w = { o, h: a.h, bb, level, big, vary: vary ? rings.map(r => { const y = []; for (let i = 0; i < r.length; i += 2) { let m = 1e9; for (let q = 0; q < 8; q++) m = Math.min(m, heightAt(r[i] + Math.cos(q * .785) * 3, r[i + 1] + Math.sin(q * .785) * 3)); y.push(m + .05); } return y; }) : null }; waters.push(w);
+    const deep = (x, z) => { let d = B; g.q(x - B, z - B, x + B, z + B, s => { d = Math.min(d, segDist(x, z, ...s).d); }); return d; };
+    for (const q of ins) { const x = W.x0 + q % NX * S, z = W.z0 + Math.floor(q / NX) * S; H[q] = (vary ? H[q] : level) - .3 - Math.min(1.5, deep(x, z) * .3); setD[q] = -1; }
+    if (!vary) for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const q = j * NX + i; if (setD[q] < 0) continue; if (H[q] < level + .15 && deep(W.x0 + i * S, W.z0 + j * S) < B) H[q] = level + .15; }
   }
-  // bridges that cross carved terrain become real decks
-  for (const r of MAP.r) if (r.br) {
-    const p = r.p, n = p.length / 2, L = [0]; for (let i = 1; i < n; i++) L.push(L[i - 1] + Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1])); const len = L[n - 1]; if (len < 3) continue;
-    // extend the ends 5 m into the banks
-    const ext = 5, e = Float32Array.from(p); let dx = p[0] - p[2], dz = p[1] - p[3], q = Math.hypot(dx, dz); e[0] += dx / q * ext; e[1] += dz / q * ext; const m = p.length; dx = p[m - 2] - p[m - 4]; dz = p[m - 1] - p[m - 3]; q = Math.hypot(dx, dz); e[m - 2] += dx / q * ext; e[m - 1] += dz / q * ext;
-    const y0 = heightAt(e[0], e[1]), y1 = heightAt(e[m - 2], e[m - 1]); let sag = 0; for (let i = 0; i <= 10; i++) { const t = i / 10 * len; let k = 0; while (k < n - 2 && L[k + 1] < t) k++; const f = (t - L[k]) / (L[k + 1] - L[k]); const x = lerp(p[k * 2], p[k * 2 + 2], f), z = lerp(p[k * 2 + 1], p[k * 2 + 3], f); sag = Math.max(sag, lerp(y0, y1, i / 10) - heightAt(x, z)); }
-    if (sag < .7) continue;
-    const L2 = L.map(v => v + ext); L2[0] = 0; L2[n - 1] = len + 2 * ext; const arch = Math.min(.9, len * .012); const d = { p: e, w: r.w + (r.c < 14 ? 1 : .5), L: L2, len: len + 2 * ext, y: t => lerp(y0, y1, t) + .06 + arch * 4 * t * (1 - t), r };
-    decks.push(d); const bb = bbox(e); deckGrid.add([bb[0] - 12, bb[1] - 12, bb[2] + 12, bb[3] + 12], d);
+  // bridges: decks between the banks. Ways that continue each other become one bridge
+  const ways = [...MAP.r.filter(r => r.br).map(r => ({ p: Array.from(r.p), w: r.w + (r.c < 14 ? 1 : .5), k: r.c < 14 ? 0 : 1, r, all: [r] })), ...MAP.rail.filter(r => r.br).map(r => ({ p: Array.from(r.p), w: 4.2, k: 2, r, all: [r] }))]; const same = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < .35, st = w => [w.p[0], w.p[1]], en = w => w.p.slice(-2), flip = w => { const q = []; for (let i = w.p.length - 2; i >= 0; i -= 2) q.push(w.p[i], w.p[i + 1]); w.p = q; };
+  for (let again = true; again;) { again = false; for (const a of ways) { if (again) break; const e = en(a), m = ways.filter(b => b !== a && b.k === a.k && (same(st(b), e) || same(en(b), e))); if (m.length !== 1) continue; const b = m[0]; if (!same(st(b), e)) flip(b); const n = b.p.length, u = [e[0] - a.p[a.p.length - 4], e[1] - a.p[a.p.length - 3]], v = [b.p[2] - b.p[0], b.p[3] - b.p[1]]; if ((u[0] * v[0] + u[1] * v[1]) / Math.hypot(...u) / Math.hypot(...v) < .6 || n < 4) continue; a.p.push(...b.p.slice(2)); a.all.push(...b.all); a.w = Math.max(a.w, b.w); ways.splice(ways.indexOf(b), 1); again = true; } }
+  for (const wy of ways) {
+    const p = wy.p, n = p.length / 2, L = [0]; for (let i = 1; i < n; i++) L.push(L[i - 1] + Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1])); const len = L[n - 1]; if (len < 3) continue;
+    const ext = len > 14 ? 6 : 3, e = Float32Array.from(p); let dx = p[0] - p[2], dz = p[1] - p[3], q = Math.hypot(dx, dz); e[0] += dx / q * ext; e[1] += dz / q * ext; const m = p.length; dx = p[m - 2] - p[m - 4]; dz = p[m - 1] - p[m - 3]; q = Math.hypot(dx, dz); e[m - 2] += dx / q * ext; e[m - 1] += dz / q * ext;
+    const y0 = heightAt(e[0], e[1]), y1 = heightAt(e[m - 2], e[m - 1]); let sag = 0; for (let i = 0; i <= 14; i++) { const t = i / 14 * len; let k = 0; while (k < n - 2 && L[k + 1] < t) k++; const f = (t - L[k]) / (L[k + 1] - L[k]); const x = lerp(p[k * 2], p[k * 2 + 2], f), z = lerp(p[k * 2 + 1], p[k * 2 + 3], f); sag = Math.max(sag, lerp(y0, y1, i / 14) - heightAt(x, z)); }
+    if (sag < .5) continue;
+    const L2 = L.map(v => v + ext); L2[0] = 0; L2[n - 1] = len + 2 * ext; const arch = wy.k === 2 ? 0 : Math.min(.6, len * .008); const d = { p: e, w: wy.w, L: L2, len: len + 2 * ext, y: t => lerp(y0, y1, t) + .05 + arch * 4 * t * (1 - t), r: wy.r, rail: wy.k === 2 };
+    for (const r of wy.all) r.dk = 1; decks.push(d); const bb = bbox(e); deckGrid.add([bb[0] - 12, bb[1] - 12, bb[2] + 12, bb[3] + 12], d);
   }
 }
-export const slopeAt = (x, z, dx, dz) => { const e = 1.2; return (groundAt(x + dx * e, z + dz * e) - groundAt(x - dx * e, z - dz * e)) / (2 * e); };
+export const slopeAt = (x, z, dx, dz, y) => { const e = 1.2; return (groundAt(x + dx * e, z + dz * e, y) - groundAt(x - dx * e, z - dz * e, y)) / (2 * e); };
 
 // ---------------------------------------------------------------- ground painter
 const K = { asphalt: '#f00', paving: '#0f0', gravel: '#00f', sett: '#0ff', sand: '#f0f', kerb: '#ff0', mark: '#fff', grass: '#000' };
@@ -79,7 +84,7 @@ export function paint(c, x0, z0, x1, z1, px) { // px = pixels per metre
   if (Math.hypot(clamp(CENTER[0], x0, x1) - CENTER[0], clamp(CENTER[1], z0, z1) - CENTER[1]) < 560) { c.fillStyle = K.paving; c.beginPath(); c.ellipse(CENTER[0], CENTER[1], 520, 430, 0, 0, 7); c.fill(); }
   const as = []; aGrid.q(x0, z0, x1, z1, a => as.push(a)); as.sort((p, q) => p.z - q.z || p.i - q.i);
   for (const a of as) { const m = areaMat(a); if (a.k === 'resid') continue; poly(c, a); c.fillStyle = K[m || 'grass']; c.fill('evenodd'); if (a.k === 'park' && px > 3) { c.strokeStyle = K.kerb; c.lineWidth = .22; c.stroke(); } }
-  const rs = []; rGrid.q(x0, z0, x1, z1, r => { if (!(r.tu === 1)) rs.push(r); }); rs.sort((p, q) => q.c - p.c || p.i - q.i);
+  const rs = []; rGrid.q(x0, z0, x1, z1, r => { if (r.tu !== 1 && !r.dk) rs.push(r); }); rs.sort((p, q) => q.c - p.c || p.i - q.i);
   // plinth apron around buildings
   if (px > 1) { c.strokeStyle = K.gravel; c.lineWidth = .9; bGrid.q(x0, z0, x1, z1, b => { if (b.k === 'part' || b.k === 'roof') return; line(c, b.p); c.closePath(); c.stroke(); }); }
   for (const r of rs) if (r.c < 14 && r.sw) { line(c, r.p); c.strokeStyle = K.paving; c.lineWidth = r.w + 4.4; c.stroke(); }
@@ -98,6 +103,7 @@ export function paint(c, x0, z0, x1, z1, px) { // px = pixels per metre
     }
     c.setLineDash([]); c.fillStyle = K.mark;
     xGrid.q(x0, z0, x1, z1, k => { if (k.k !== 1 || k.w < 4.5) return; c.save(); c.translate(k.x, k.z); c.rotate(k.a); for (let q = -k.w / 2 + .3; q < k.w / 2 - .3; q += 1) c.fillRect(-1.5, q, 3, .5); c.restore(); });
+    if (px > 3) for (const t of tunnels) { if (t.bb[2] < x0 - 8 || t.bb[0] > x1 + 8 || t.bb[3] < z0 - 8 || t.bb[1] > z1 + 8) continue; const n = t.p.length; c.globalCompositeOperation = 'destination-out'; c.lineWidth = (t.hw + .3) * 2; for (const [a, b] of [[0, 2], [n - 2, n - 4]]) { const dx = t.p[b] - t.p[a], dz = t.p[b + 1] - t.p[a + 1], l = Math.hypot(dx, dz), k = Math.min(1, t.e / l); c.beginPath(); c.moveTo(t.p[a], t.p[a + 1]); c.lineTo(t.p[a] + dx * k, t.p[a + 1] + dz * k); c.stroke(); } c.globalCompositeOperation = 'source-over'; }
     // parking bays
     for (const a of as) if (a.k === 'park' && a.bays) for (const b of a.bays) { c.save(); c.translate(b[0], b[1]); c.rotate(b[2]); for (const q of [-b[4] / 2, b[4] / 2 - .09]) c.fillRect(-b[3] / 2, q, b[3], .09); c.restore(); }
   }
@@ -134,7 +140,7 @@ vec4 gA; vec4 gN; float gRough; float gPud;
 void addL(float w,float l,vec2 p,float sc){ if(w<.012) return; vec2 q=p*sc; vec2 dx=dFdx(p)*sc,dy=dFdy(p)*sc; vec4 a=textureGrad(tA,vec3(q,l),dx,dy); vec4 n=textureGrad(tN,vec3(q,l),dx,dy); gA+=a*w; gN+=vec4(n.xy*2.-1.,n.zw)*w; }
 `).replace('#include <map_fragment>', `
  vec2 P=vW.xz; ${near ? '' : 'if(P.x>uNear.x&&P.x<uNear.z&&P.y>uNear.y&&P.y<uNear.w) discard;'}
- vec2 uvG=(P-uW.xy)*uW.zw; vec3 mk=texture2D(tM,${near ? '(P-uO.xy)*uO.z' : 'uvG'}).rgb; vec4 ld=texture2D(tL,uvG);
+ vec2 uvG=(P-uW.xy)*uW.zw; vec4 mk4=texture2D(tM,${near ? '(P-uO.xy)*uO.z' : 'uvG'}); ${near ? 'if(mk4.a<.5) discard;' : ''} vec3 mk=mk4.rgb; vec4 ld=texture2D(tL,uvG);
  float outside=step(.0,max(max(-uvG.x,uvG.x-1.),max(-uvG.y,uvG.y-1.))); if(outside>.5){ mk=vec3(0.); ld=vec4(smoothstep(.45,.55,texture2D(tNo,P*.0003).r),1.,0.,1.);} 
  float mr=min(min(mk.r,mk.g),mk.b); vec3 w=mk-mr; float st=min(w.g,w.b); w.g-=st; w.b-=st; float sa=min(w.r,w.b); w.r-=sa; w.b-=sa; float cu=min(w.r,w.g); w.r-=cu; w.g-=cu;
  float gr=clamp(1.-(w.r+w.g+w.b+st+sa+cu+mr),0.,1.);
@@ -162,11 +168,11 @@ void addL(float w,float l,vec2 p,float sc){ if(w<.012) return; vec2 q=p*sc; vec2
 }
 
 // ---------------------------------------------------------------- streaming near chunks
-const CH = 128, CR = 1024, R = 2, NV = 32;
+const CH = 128, CR = 1024, R = 2, NV = 64;
 export const ATL = 1536; // toroidal cpu/gpu surface atlas, 2 texels per metre, repeats every 768 m
 export const atlas = new Uint8Array(ATL * ATL * 4);
 export let atlasTex, heightTex;
-export function surfaceAt(x, z) { const i = ((Math.floor(x * 2) % ATL) + ATL) % ATL, j = ((Math.floor(z * 2) % ATL) + ATL) % ATL, o = (j * ATL + i) * 4; return atlas[o + 1]; } // 0 grass 1 asphalt 2 paving 3 gravel 4 sett 5 sand 6 kerb
+export function surfaceAt(x, z, y) { if (y !== undefined) { const t = tunAt(x, z); if (t && Math.abs(y - t.y) < 1.2) return 1; const d = deckAt(x, z, y + .8); if (d !== null && Math.abs(d - y) < .8) return 1; } const i = ((Math.floor(x * 2) % ATL) + ATL) % ATL, j = ((Math.floor(z * 2) % ATL) + ATL) % ATL, o = (j * ATL + i) * 4; return atlas[o + 1]; } // 0 grass 1 asphalt 2 paving 3 gravel 4 sett 5 sand 6 kerb
 export class Terrain {
   constructor(scene, arr, onChunk) {
     arrays = arr; this.group = new THREE.Group(); scene.add(this.group); this.onChunk = onChunk;
@@ -187,15 +193,16 @@ export class Terrain {
     s.key = cx + ',' + cz; const x0 = cx * CH, z0 = cz * CH, n = NV + 3, p = s.mesh.geometry.attributes.position.array, no = s.mesh.geometry.attributes.normal.array;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const ii = clamp(i - 1, 0, NV), jj = clamp(j - 1, 0, NV), sk = ii !== i - 1 || jj !== j - 1, x = x0 + ii * CH / NV, z = z0 + jj * CH / NV, o = (j * n + i) * 3;
-      p[o] = x; p[o + 1] = heightAt(x, z) - (sk ? 1.2 : 0); p[o + 2] = z; const e = 3, dx = heightAt(x + e, z) - heightAt(x - e, z), dz = heightAt(x, z + e) - heightAt(x, z - e), q = 1 / Math.hypot(dx, 2 * e, dz); no[o] = -dx * q; no[o + 1] = 2 * e * q; no[o + 2] = -dz * q;
+      p[o] = x; p[o + 1] = heightAt(x, z) - (sk ? (tunAt(x, z, 2) ? .3 : 2) : 0); p[o + 2] = z; const e = 3, dx = heightAt(x + e, z) - heightAt(x - e, z), dz = heightAt(x, z + e) - heightAt(x, z - e), q = 1 / Math.hypot(dx, 2 * e, dz); no[o] = -dx * q; no[o + 1] = 2 * e * q; no[o + 2] = -dz * q;
     }
     s.mesh.geometry.attributes.position.needsUpdate = s.mesh.geometry.attributes.normal.needsUpdate = true; s.mesh.geometry.computeBoundingSphere();
     paint(s.ctx, x0, z0, x0 + CH, z0 + CH, CR / CH); s.tex.needsUpdate = true; s.mat.userData.un.uO.value.set(x0, z0, 1 / CH, 0); s.mesh.visible = true;
     // cpu + gpu surface atlas
     this.sm.setTransform(1, 0, 0, 1, 0, 0); this.sm.drawImage(s.ctx.canvas, 0, 0, 256, 256); const d = this.sm.getImageData(0, 0, 256, 256).data; const ax = (((cx * 256) % ATL) + ATL) % ATL, az = (((cz * 256) % ATL) + ATL) % ATL;
+    const tuns = tunnels.some(t => t.bb[2] > x0 - 3 && t.bb[0] < x0 + CH + 3 && t.bb[3] > z0 - 3 && t.bb[1] < z0 + CH + 3);
     for (let j = 0; j < 256; j++) for (let i = 0; i < 256; i++) {
       const o = (j * 256 + i) * 4, r = d[o], g = d[o + 1], b = d[o + 2], mx = Math.max(r, g, b), t = ((az + j) * ATL + ax + i) * 4; const L = landAt(x0 + i / 2, z0 + j / 2);
-      const gr = land[L + 2] > 100 ? 0 : clamp(255 - mx * 2.2, 0, 255); atlas[t] = gr; const R1 = r > 100, G1 = g > 100, B1 = b > 100;
+      const gr = d[o + 3] < 200 || tuns && tunAt(x0 + i / 2, z0 + j / 2, 1)?.lid === false || land[L + 2] > 100 ? 0 : clamp(255 - mx * 2.2, 0, 255); atlas[t] = gr; const R1 = r > 100, G1 = g > 100, B1 = b > 100;
       atlas[t + 1] = R1 && G1 && B1 ? 1 : G1 && B1 ? 4 : R1 && B1 ? 5 : R1 && G1 ? 6 : R1 ? 1 : G1 ? 2 : B1 ? 3 : 0; atlas[t + 2] = land[L + 1]; atlas[t + 3] = land[L];
     }
     atlasTex.needsUpdate = true; this.onChunk?.(x0, z0);
@@ -224,15 +231,15 @@ export class Terrain {
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=(modelMatrix*vec4(position,1.)).xyz;');
       s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vW; uniform sampler2D tNo; uniform float uT,uWet; float wh(vec2 p){ return texture2D(tNo,p*.045+uT*vec2(.006,.004)).r+.5*texture2D(tNo,p*.13-uT*vec2(.011,.006)).g+(.1+uWet*.35)*texture2D(tNo,p*.4+uT*vec2(-.03,.04)).b; }')
         .replace('#include <normal_fragment_maps>', `{ vec2 p=vW.xz; float e=.25,h=wh(p); float d=length(vW-cameraPosition); float k=.34/(1.+d*.012); vec3 wn=normalize(vec3((h-wh(p+vec2(e,0.)))*k/e,1.,(h-wh(p+vec2(0.,e)))*k/e)); normal=normalize((viewMatrix*vec4(wn,0.)).xyz); }`); };
-    for (const w of waters) { const sh = new THREE.Shape(); for (let i = 0; i < w.o.length; i += 2) sh[i ? 'lineTo' : 'moveTo'](w.o[i], -w.o[i + 1]); for (const h of w.h || []) { const q = new THREE.Path(); for (let i = 0; i < h.length; i += 2) q[i ? 'lineTo' : 'moveTo'](h[i], -h[i + 1]); sh.holes.push(q); } const g = new THREE.ShapeGeometry(sh); g.rotateX(-Math.PI / 2); const m = new THREE.Mesh(g, mat); m.position.y = w.level; m.receiveShadow = true; this.group.add(m); }
+    for (const w of waters) { const sh = new THREE.Shape(); for (let i = 0; i < w.o.length; i += 2) sh[i ? 'lineTo' : 'moveTo'](w.o[i], -w.o[i + 1]); for (const h of w.h || []) { const q = new THREE.Path(); for (let i = 0; i < h.length; i += 2) q[i ? 'lineTo' : 'moveTo'](h[i], -h[i + 1]); sh.holes.push(q); } const g = new THREE.ShapeGeometry(sh); g.rotateX(-Math.PI / 2); if (w.vary) { const P = g.attributes.position, Y = w.vary.flat(), R = [w.o, ...(w.h || [])].flatMap(r => Array.from(r)); for (let i = 0; i < P.count; i++) { let b = 1e9, y = w.level; for (let k = 0; k < R.length; k += 2) { const q = Math.abs(R[k] - P.getX(i)) + Math.abs(R[k + 1] - P.getZ(i)); if (q < b) { b = q; y = Y[k / 2]; } } P.setY(i, y); } g.computeVertexNormals(); } const m = new THREE.Mesh(g, mat); m.position.y = w.vary ? 0 : w.level; m.receiveShadow = true; this.group.add(m); }
   }
   deckMeshes() {
-    const top = new THREE.MeshStandardMaterial({ color: 0x6d6d70, roughness: .88 }), side = new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: .9 }), rail = new THREE.MeshStandardMaterial({ color: 0x3c4448, roughness: .5, metalness: .6 });
+    const top = new THREE.MeshStandardMaterial({ color: 0x6d6d70, roughness: .88 }), side = new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: .9 }), mark = new THREE.MeshStandardMaterial({ color: 0xc8c8c2, roughness: .8 }), rail = new THREE.MeshStandardMaterial({ color: 0x3c4448, roughness: .5, metalness: .6 });
     for (const d of decks) {
       const T = [], Sd = [], Rl = []; const n = Math.max(6, Math.ceil(d.len / 3)), at = t => { const s = t * d.len; let k = 0; const m = d.L.length; while (k < m - 2 && d.L[k + 1] < s) k++; const f = (s - d.L[k]) / (d.L[k + 1] - d.L[k]), x = lerp(d.p[k * 2], d.p[k * 2 + 2], f), z = lerp(d.p[k * 2 + 1], d.p[k * 2 + 3], f); let dx = d.p[k * 2 + 2] - d.p[k * 2], dz = d.p[k * 2 + 3] - d.p[k * 2 + 1]; const q = Math.hypot(dx, dz); return [x, d.y(t), z, -dz / q, dx / q]; };
       const quad = (A, a, b, c, e) => A.push(...a, ...b, ...c, ...a, ...c, ...e); const hw = d.w / 2;
-      for (let i = 0; i < n; i++) { const a = at(i / n), b = at((i + 1) / n), pt = (q, s, y) => [q[0] + q[3] * s, q[1] + y, q[2] + q[4] * s]; quad(T, pt(a, -hw, 0), pt(a, hw, 0), pt(b, hw, 0), pt(b, -hw, 0)); quad(Sd, pt(a, hw, -.6), pt(a, -hw, -.6), pt(b, -hw, -.6), pt(b, hw, -.6)); for (const s of [-1, 1]) { const A = [pt(a, s * hw, -.6), pt(a, s * hw, .12), pt(b, s * hw, .12), pt(b, s * hw, -.6)]; quad(Sd, ...(s > 0 ? A.reverse() : A)); for (const y of [.35, .7, 1.05]) for (const o of [[0, 0, 0, .05], [-.025, .05, .025, .05]]) { const q = [pt(a, s * hw + o[0], y + o[1]), pt(a, s * hw + o[2], y + o[3]), pt(b, s * hw + o[2], y + o[3]), pt(b, s * hw + o[0], y + o[1])]; quad(Rl, ...q); } const P0 = pt(a, s * hw - .03, 0), P1 = pt(a, s * hw + .03, 0); quad(Rl, P0, P1, [P1[0], P1[1] + 1.1, P1[2]], [P0[0], P0[1] + 1.1, P0[2]]); } }
-      for (const [A, m] of [[T, top], [Sd, side], [Rl, rail]]) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(A, 3)); g.computeVertexNormals(); const M = m.clone(); M.side = THREE.DoubleSide; const me = new THREE.Mesh(g, M); me.castShadow = me.receiveShadow = true; this.group.add(me); }
+      for (let i = 0; i < n; i++) { const a = at(i / n), b = at((i + 1) / n), pt = (q, s, y) => [q[0] + q[3] * s, q[1] + y, q[2] + q[4] * s]; quad(T, pt(a, -hw, 0), pt(a, hw, 0), pt(b, hw, 0), pt(b, -hw, 0)); quad(Sd, pt(a, hw, -.6), pt(a, -hw, -.6), pt(b, -hw, -.6), pt(b, hw, -.6)); for (const s of [-1, 1]) { const A = [pt(a, s * hw, -.6), pt(a, s * hw, .12), pt(b, s * hw, .12), pt(b, s * hw, -.6)]; quad(Sd, ...(s > 0 ? A.reverse() : A)); if (!d.rail) for (const y of [.35, .7, 1.05]) for (const o of [[0, 0, 0, .05], [-.025, .05, .025, .05]]) { const q = [pt(a, s * hw + o[0], y + o[1]), pt(a, s * hw + o[2], y + o[3]), pt(b, s * hw + o[2], y + o[3]), pt(b, s * hw + o[0], y + o[1])]; quad(Rl, ...q); } const P0 = pt(a, s * hw - .03, 0), P1 = pt(a, s * hw + .03, 0); if (!d.rail) quad(Rl, P0, P1, [P1[0], P1[1] + 1.1, P1[2]], [P0[0], P0[1] + 1.1, P0[2]]); } }
+      const Mk = []; if (!d.rail && !d.r.o && (d.r.c <= 9 || d.r.cy)) for (let i = 0; i < d.len / 6 - 1; i++) { const a = at((i * 6 + 1) / d.len), b = at((i * 6 + 4) / d.len), w = .06, q = (p, s) => [p[0] + p[3] * s, p[1] + .012, p[2] + p[4] * s]; quad(Mk, q(a, -w), q(a, w), q(b, w), q(b, -w)); } for (const [A, m] of [[T, top], [Sd, side], [Rl, rail], [Mk, mark]]) { if (!A.length) continue; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(A, 3)); g.computeVertexNormals(); const M = m.clone(); M.side = THREE.DoubleSide; const me = new THREE.Mesh(g, M); me.castShadow = me.receiveShadow = true; this.group.add(me); }
     }
   }
 }

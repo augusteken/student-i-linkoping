@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MAP, W, rng, lerp, clamp, inPoly, area, Grid, hash } from './util.js';
-import { heightAt, isFree, gmAt, gmData, land, landAt, atlasTex, heightTex, ATL } from './terrain.js';
+import { heightAt, tunAt, deckAt, HS, isFree, gmAt, gmData, land, landAt, atlasTex, heightTex, ATL } from './terrain.js';
 import { U } from './textures.js'; import { wayGap } from './roadside.js';
 import { Stream } from './stream.js';
 export const trunks = new Grid(16); // collision
@@ -62,7 +62,7 @@ export class Nature {
     const tex = leafAtlas(), lm = leafMat(tex), ld = leafMat(tex, true), wm = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .95 });
     const ty = [tree(0, 11), tree(1, 23), tree(2, 37), tree(3, 41), tree(4, 53), tree(5, 61)]; this.types = ty; const lists = ty.map(() => []);
     // ---- placement
-    const r = rng(99); const put = (t, x, z, s, coll = true) => { if (!isFree(x, z) && wayGap(x, z) < .35) return; const y = heightAt(x, z) - .05; lists[t].push(x, y, z, r() * 6.28, s, r(), 0); if (coll && t < 5) trunks.add([x, z, x, z], { x, z, r: .32 * s }); };
+    const r = rng(99); const put = (t, x, z, s, coll = true) => { if (tunAt(x, z, .8) || deckAt(x, z) !== null) return; if (!isFree(x, z) && wayGap(x, z) < .35) return; const y = heightAt(x, z) - .05; lists[t].push(x, y, z, r() * 6.28, s, r(), 0); if (coll && t < 5) trunks.add([x, z, x, z], { x, z, r: .32 * s }); };
     const T = MAP.p.tree; const occ = new Grid(4); const ok = (x, z, d) => { let f = true; occ.q(x - d, z - d, x + d, z + d, p => { if (Math.hypot(p[0] - x, p[1] - z) < d) f = false; }); if (f) occ.add([x, z, x, z], [x, z]); return f; };
     const block = (x, z) => { const o = landAt(x, z); return land[o + 2] > 60; };
     for (let i = 0; i < T.length; i += 3) { const x = T[i] / 10, z = T[i + 1] / 10; if (block(x, z)) continue; ok(x, z, 1); const h = hash(i, 3); put(T[i + 2] ? (h < .6 ? 3 : 4) : h < .55 ? 0 : h < .75 ? 1 : 2, x, z, .62 + .42 * hash(i, 9)); }
@@ -92,7 +92,7 @@ export class Nature {
     const m = new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: .8, envMapIntensity: .7 }); this.gc = { value: new THREE.Vector3() }; m.onBeforeCompile = s => { Object.assign(s.uniforms, { uT: U.time, uC: this.gc, tS: { value: atlasTex }, tH: { value: heightTex }, tNo: U.noise, uWind: U.wind, uH: { value: new THREE.Vector4(W.x0, W.z0, heightTex.image.width, heightTex.image.height) } });
       s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>
 attribute float aK; attribute vec4 iG; uniform float uT,uWind; uniform vec3 uC; uniform vec4 uH; uniform sampler2D tS,tH,tNo; varying float vK; varying vec3 vG;
-float hAt(vec2 p){ vec2 f=clamp((p-uH.xy)/4.,vec2(0.),uH.zw-1.001); ivec2 i=ivec2(f); vec2 a=f-vec2(i); return mix(mix(texelFetch(tH,i,0).r,texelFetch(tH,i+ivec2(1,0),0).r,a.x),mix(texelFetch(tH,i+ivec2(0,1),0).r,texelFetch(tH,i+ivec2(1,1),0).r,a.x),a.y); }`)
+float hAt(vec2 p){ vec2 f=clamp((p-uH.xy)/${HS.toFixed(1)},vec2(0.),uH.zw-1.001); ivec2 i=ivec2(f); vec2 a=f-vec2(i); return mix(mix(texelFetch(tH,i,0).r,texelFetch(tH,i+ivec2(1,0),0).r,a.x),mix(texelFetch(tH,i+ivec2(0,1),0).r,texelFetch(tH,i+ivec2(1,1),0).r,a.x),a.y); }`)
         .replace('#include <begin_vertex>', `float D=${(R * 2).toFixed(1)}; vec2 wp=iG.xy*D; wp+=floor((uC.xz-wp)/D+.5)*D; float dd=distance(wp,uC.xz); vec4 sf=texture2D(tS,(wp)*${(2 / ATL).toFixed(8)}); vec2 nz=texture2D(tNo,wp*.05).rg; float tall=max(sf.b,sf.a*.35); float len=mix(.06+.045*nz.x,.42+.4*nz.y,tall)*(.7+.6*iG.z); if(tall<.2) len*=.6+.9*smoothstep(.45,.7,nz.y); float ed=smoothstep(.55,.85,sf.r); len*=ed*smoothstep(${R.toFixed(1)},${(R * .72).toFixed(1)},dd)*step(iG.w,mix(1.,.45,sf.a)); 
  float an=iG.w*6.28; mat2 ro=mat2(cos(an),sin(an),-sin(an),cos(an)); vec3 transformed=position; transformed.xz=ro*transformed.xz*(1.+tall*.8)*mix(1.,1.9,smoothstep(5.,26.,dd)); transformed.y*=len; float gu=texture2D(tNo,wp*.012+uT*vec2(.03,.018)).g; transformed.xz+=aK*aK*len*uWind*(vec2(.5,.3)*(gu-.35)*1.3+.12*vec2(sin(uT*4.+wp.x*3.),cos(uT*3.3+wp.y*3.))); transformed+=vec3(wp.x,hAt(wp)-.012,wp.y); if(len<.012) transformed=vec3(0.,-9999.,0.); vK=aK; vG=mix(vec3(.13,.165,.05),vec3(.19,.215,.07),iG.z)*(.8+.45*nz.x); vG=mix(vG,vec3(.33,.27,.11)*(.7+.5*iG.z),smoothstep(.2,1.,tall)*.75*step(.3,iG.w)); if(iG.z>.93) vG=mix(vG,vec3(.36,.3,.12),.6);`);
       s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vK; varying vec3 vG;').replace('#include <map_fragment>', 'diffuseColor.rgb=vG*mix(.8,1.45,vK);').replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n normal=normalize(vNormal);'); };

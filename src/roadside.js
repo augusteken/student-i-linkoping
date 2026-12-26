@@ -4,7 +4,7 @@ const grid = new Grid(64), CORSO = r => r.nm === 'Corson', DRIVE = r => r.c < 14
 for (const r of MAP.r) if (r.tu !== 1 && r.c < 20) grid.add([r.bb[0] - r.w, r.bb[1] - r.w, r.bb[2] + r.w, r.bb[3] + r.w], r);
 
 // metres from a point to the nearest edge of a road or bike path (negative = on it); walk: footpaths and pavements count too
-export function wayGap(x, z, R = 3, walk = false) { let g = R; grid.q(x - R, z - R, x + R, z + R, r => { if (!walk && !KEEP(r)) return; const h = r.w / 2 + (walk && r.sw && DRIVE(r) ? 2.2 : 0); for (let k = 0; k + 3 < r.p.length; k += 2) g = Math.min(g, segDist(x, z, r.p[k], r.p[k + 1], r.p[k + 2], r.p[k + 3]).d - h); }); return g; }
+export function wayGap(x, z, R = 3, walk = false) { let g = R; grid.q(x - R, z - R, x + R, z + R, r => { if (r.dk || !walk && !KEEP(r)) return; const h = r.w / 2 + (walk && r.sw && DRIVE(r) ? 2.2 : 0); for (let k = 0; k + 3 < r.p.length; k += 2) g = Math.min(g, segDist(x, z, r.p[k], r.p[k + 1], r.p[k + 2], r.p[k + 3]).d - h); }); return g; }
 
 function host(x, z) { // the street a point belongs to
   let b = null; grid.q(x - 25, z - 25, x + 25, z + 25, r => { if (!DRIVE(r) && !CORSO(r)) return; for (let k = 0; k + 3 < r.p.length; k += 2) { const s = segDist(x, z, r.p[k], r.p[k + 1], r.p[k + 2], r.p[k + 3]), e = Math.max(0, s.d - r.w / 2) + (r.c > 11 ? 3 : 0) + s.d * .01; if (e < 16 && (!b || e < b.e)) b = { e, r, k, s }; } }); return b;

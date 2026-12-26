@@ -49,7 +49,7 @@ The Java source is not included in this repo.
 
 Plain JavaScript and [three.js](https://threejs.org). The models, textures, animations and sound are all generated in code; there are no asset files.
 
-- `src/terrain.js`, `src/buildings.js`, `src/campus.js`: the city, from map data
+- `src/terrain.js`, `src/tunnels.js`, `src/buildings.js`, `src/campus.js`: the city, from map data
 - `src/interiors.js`, `src/venue.js`: the five rooms and their entrances
 - `src/player.js`, `src/bike.js`, `src/human.js`: movement, bike physics and character animation
 - `src/game.js`: the rules carried over from the lab
@@ -60,13 +60,13 @@ npm run dev      # http://localhost:8123/dev.html
 npm run build    # writes the self-contained index.html
 ```
 
-To rebuild the map, run `node tools/bake.mjs osm.json demdir` with an Overpass `out body geom` export and a folder of Terrarium z14 elevation tiles.
+To rebuild the map, run `node tools/bake.mjs osm.json demdir` with an Overpass `out body geom` export and a folder of zoom 15 Mapterhorn tiles unpacked with `dwebp -ppm` (named `15_x_y.ppm`).
 
 The game was built with [Claude Code](https://claude.com/claude-code).
 
 ## Accuracy and credits
 
 - Streets, buildings, trees, doors and shop names: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, available under the ODbL. This covers `dist/map-data.js` and the copy inside `index.html`.
-- Elevation: EU-DEM, via AWS Terrain Tiles.
+- Elevation: © [Lantmäteriet](https://www.lantmateriet.se), Markhöjdmodell Nedladdning (CC BY 4.0), via [Mapterhorn](https://mapterhorn.com). Resampled to 2 m; the road surface above underpasses is rebuilt from the ground on either side.
 - The Campus Valla facades and the interiors are modelled by hand with public photos as reference. No photos are included. Room layouts and sizes are estimates, and most facades outside campus are generated.
 - This is a hobby project. It is not affiliated with Linköping University or any of the venues, and the people in it are fictional.

@@ -1,5 +1,6 @@
-// Turns raw OpenStreetMap (Overpass "out body geom") + Terrarium elevation tiles into dist/map-data.js
-// usage: node tools/bake.mjs <osm.json> <dir with 14_x_y.png tiles>
+// Turns raw OpenStreetMap (Overpass "out body geom") + elevation tiles into dist/map-data.js
+// usage: node tools/bake.mjs <osm.json> <dir with 15_x_y.ppm tiles>
+// tiles: https://tiles.mapterhorn.com/15/x/y.webp (Lantmateriet 1 m ground model), unpacked with: dwebp -ppm in.webp -o out.ppm
 import fs from 'node:fs'; import zlib from 'node:zlib'; import path from 'node:path';
 const [osmFile, demDir] = process.argv.slice(2);
 if (!osmFile || !demDir) { console.error('usage: node tools/bake.mjs osm.json demdir'); process.exit(1); }
@@ -10,7 +11,7 @@ const X = lon => (lon - LON0) * KX, Z = lat => -(lat - LAT0) * KZ;
 const W = { x0: Math.round(X(BB.w)), x1: Math.round(X(BB.e)), z0: Math.round(Z(BB.n)), z1: Math.round(Z(BB.s)) };
 console.log('world', W);
 const els = JSON.parse(fs.readFileSync(osmFile)).elements;
-const dm = v => Math.round(v * 10);
+const dm = v => Math.round(v * 10), lerp = (a, b, t) => a + (b - a) * t;
 const P = g => [dm(X(g.lon)), dm(Z(g.lat))];
 const pts = geom => { const o = []; let lx, ly; for (const g of geom) { if (!g) continue; const [a, b] = P(g); if (a === lx && b === ly) continue; o.push(a, b); lx = a; ly = b; } return o; };
 const inW = p => { for (let i = 0; i < p.length; i += 2) if (p[i] >= W.x0 * 10 && p[i] <= W.x1 * 10 && p[i + 1] >= W.z0 * 10 && p[i + 1] <= W.z1 * 10) return true; return false; };
@@ -166,29 +167,40 @@ for (const e of els) {
   if (t.name && (t.shop || /restaurant|fast_food|cafe|pub|bar|pharmacy|bank|cinema|nightclub|theatre|library|ice_cream/.test(t.amenity || '') || t.tourism === 'hotel')) out.shops.push([...q, t.name.slice(0, 26), t.shop ? 's' : t.amenity ? t.amenity[0] : 'h']);
   if (t.place) out.places.push([...q, t.name, t.place]);
 }
-// ---------- elevation
-function png(file) {
-  const b = fs.readFileSync(file); let o = 8, w, h, ct, idat = [];
-  while (o < b.length) { const n = b.readUInt32BE(o), ty = b.toString('latin1', o + 4, o + 8), d = b.subarray(o + 8, o + 8 + n); if (ty === 'IHDR') { w = d.readUInt32BE(0); h = d.readUInt32BE(4); ct = d[9]; } if (ty === 'IDAT') idat.push(d); o += 12 + n; }
-  const ch = ct === 6 ? 4 : 3, raw = zlib.inflateSync(Buffer.concat(idat)), st = w * ch, px = Buffer.alloc(st * h);
-  for (let y = 0; y < h; y++) { const f = raw[y * (st + 1)]; for (let x = 0; x < st; x++) { const v = raw[y * (st + 1) + 1 + x], a = x >= ch ? px[y * st + x - ch] : 0, u = y ? px[(y - 1) * st + x] : 0, c = x >= ch && y ? px[(y - 1) * st + x - ch] : 0; let pr = 0; if (f === 1) pr = a; else if (f === 2) pr = u; else if (f === 3) pr = (a + u) >> 1; else if (f === 4) { const p0 = a + u - c, pa = Math.abs(p0 - a), pb = Math.abs(p0 - u), pc = Math.abs(p0 - c); pr = pa <= pb && pa <= pc ? a : pb <= pc ? u : c; } px[y * st + x] = (v + pr) & 255; } }
-  return { w, h, at: (x, y) => { const i = y * st + x * ch; return px[i] * 256 + px[i + 1] + px[i + 2] / 256 - 32768; } };
+// ---------- elevation: laser scanned ground model, 1.25 m tiles -> 2 m grid
+const N15 = 2 ** 15, TS = 512, tiles = new Map(); for (const f of fs.readdirSync(demDir)) { const m = f.match(/^15_(\d+)_(\d+)\.ppm$/); if (!m) continue; const b = fs.readFileSync(path.join(demDir, f)), h = b.toString('latin1', 0, 24).match(/^P6\s(\d+)\s(\d+)\s\d+\s/); if (+h[1] !== TS) throw new Error('unexpected tile size ' + f); const o = h[0].length, a = new Float32Array(TS * TS); for (let i = 0; i < a.length; i++) a[i] = b[o + i * 3] * 256 + b[o + i * 3 + 1] + b[o + i * 3 + 2] / 256 - 32768; tiles.set(m[1] + '_' + m[2], a); }
+if (!tiles.size) throw new Error('no 15_x_y.ppm tiles in ' + demDir);
+const px = (x, y) => { const t = tiles.get(Math.floor(x / TS) + '_' + Math.floor(y / TS)); if (!t) throw new Error('missing elevation tile 15/' + Math.floor(x / TS) + '/' + Math.floor(y / TS)); return t[(y % TS) * TS + x % TS]; };
+const lidar = (x, z) => { const lon = LON0 + x / KX, lat = LAT0 - z / KZ, fx = (lon + 180) / 360 * N15 * TS - .5, fy = (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * N15 * TS - .5, i = Math.floor(fx), j = Math.floor(fy), a = fx - i, b = fy - j; return (px(i, j) * (1 - a) + px(i + 1, j) * a) * (1 - b) + (px(i, j + 1) * (1 - a) + px(i + 1, j + 1) * a) * b; };
+const S = 2, nx = Math.ceil((W.x1 - W.x0) / S) + 1, nz = Math.ceil((W.z1 - W.z0) / S) + 1, H = new Float32Array(nx * nz);
+for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const x = W.x0 + i * S, z = W.z0 + j * S; H[j * nx + i] = (lidar(x, z) * 4 + (lidar(x + 1, z) + lidar(x - 1, z) + lidar(x, z + 1) + lidar(x, z - 1)) * 2 + lidar(x + 1, z + 1) + lidar(x - 1, z + 1) + lidar(x + 1, z - 1) + lidar(x - 1, z - 1)) / 16; }
+// ---------- underpasses. The scan shows them as cuttings with the road above missing: keep the floor, then put the road back on top
+const cross = (a, b, c, d, e, f, g, h) => { const r = (c - a) * (h - f) - (d - b) * (g - e); if (Math.abs(r) < 1e-9) return null; const t = ((e - a) * (h - f) - (f - b) * (g - e)) / r, u = ((e - a) * (d - b) - (f - b) * (c - a)) / r; return t > -.03 && t < 1.03 && u > -.01 && u < 1.01 ? [t, Math.abs(r) / Math.hypot(c - a, d - b) / Math.hypot(g - e, h - f)] : null; };
+out.tun = []; const fills = [];
+for (const r of out.r) if (r.tu === 1 && r.c !== 19) {
+  const p = r.p.map(v => v / 10), L = [0]; for (let i = 2; i < p.length; i += 2) L.push(L.at(-1) + Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1])); const len = L.at(-1); if (len < 8) continue; let s0 = 0, s1 = len, hits = 0;
+  const under = (q, w) => { for (let i = 0; i + 3 < p.length; i += 2) for (let j = 0; j + 3 < q.length; j += 2) { const t = cross(p[i], p[i + 1], p[i + 2], p[i + 3], q[j] / 10, q[j + 1] / 10, q[j + 2] / 10, q[j + 3] / 10); if (!t) continue; hits++; const at = L[i / 2] + t[0] * (L[i / 2 + 1] - L[i / 2]), e = Math.min(9, (w / 2 + .9) / Math.max(.4, t[1])); const x = r.c < 14 ? 1 : 7; s0 = Math.min(s0, Math.max(-x, at - e)); s1 = Math.max(s1, Math.min(len + x, at + e)); } };
+  for (const q of out.r) if (q !== r && !q.tu && q.c <= 12) under(q.p, q.w / 10); for (const q of out.rail) under(q.p, 4); if (!hits) continue;
+  const pt = (s, u) => { let k = 0; while (k < L.length - 2 && s > L[k + 1]) k++; const l = L[k + 1] - L[k], dx = (p[k * 2 + 2] - p[k * 2]) / l, dz = (p[k * 2 + 3] - p[k * 2 + 1]) / l, d = s - L[k]; return [p[k * 2] + dx * d - dz * u, p[k * 2 + 1] + dz * d + dx * u]; };
+  const E = 6.2, hw = Math.max(1.9, r.w / 20 + .45), n = Math.ceil((s1 - s0) / 2), mid = [], lip = [[], []], fl = s => Math.min(...[-.7, 0, .7].map(u => lidar(...pt(s, u)))); let depth = 0;
+  for (let i = 0; i <= n; i++) { const s = lerp(s0, s1, i / n), f = fl(s); mid.push(f); for (const [k, sd] of [[0, -1], [1, 1]]) { let got = null; for (let u = hw + 1.5; u < (r.c === 14 ? 46 : 17); u += .5) { const h = lidar(...pt(s, u * sd)); if (h - f > 1.7 && lidar(...pt(s, (u + 1.5) * sd)) - h < .14) { got = [u, h]; break; } } lip[k].push(got); if (got) depth = Math.max(depth, got[1] - f); } }
+  const good = lip.map(l => l.filter(Boolean)); if (depth < 1.9 || good[0].length + good[1].length < 3) continue;
+  const U = good.map(g => g.length ? g.map(q => q[0]).sort((a, b) => a - b)[Math.floor(g.length * .75)] : hw + 6); const near = (k, i) => { let b = null; lip[k].forEach((q, j) => { if (q && (!b || Math.abs(i - j) < b[0])) b = [Math.abs(i - j), q[1]]; }); return b?.[1]; };
+  const T = [0, 1].map(k => { const a = []; for (let i = 0; i <= n; i++) a.push(near(k, i) ?? near(1 - k, i)); return a.map((v, i) => (v * 2 + (a[i - 1] ?? v) + (a[i + 1] ?? v)) / 4); });
+  const topAt = (s, u) => { const f = Math.max(0, Math.min(n - .001, (s - s0) / (s1 - s0) * n)), i = Math.floor(f), g = k => lerp(T[k][i], T[k][i + 1], f - i); return lerp(g(0), g(1), Math.max(0, Math.min(1, (u + U[0]) / (U[0] + U[1])))); };
+  fills.push({ pt, s0, s1, U, topAt, p }); const floor = []; const m = Math.ceil((s1 - s0 + 2 * E) / 1.5); for (let i = 0; i <= m; i++) { const s = lerp(s0 - E, s1 + E, i / m); const e0 = fl(s0), e1 = fl(s1); floor.push(s <= s0 ? fl(s) : s >= s1 ? fl(s) : Math.min(lerp(e0, e1, (s - s0) / (s1 - s0)), Math.min(topAt(s, -hw), topAt(s, hw)) - 2.8)); }
+  for (let q = 0; q < 3; q++) for (let i = 1; i < m; i++) floor[i] = Math.min(floor[i], (floor[i - 1] + floor[i + 1]) / 2 + .02);
+  r.tn = out.tun.length + 1; out.tun.push({ p: [s0 - E, s0, ...L.slice(1, -1).filter(s => s > s0 && s < s1), s1, s1 + E].flatMap(s => pt(s, 0).map(dm)), w: dm(hw * 2), e: E, f: floor.map(v => Math.round(v * 100)), c: r.c });
+  console.log('tunnel', r.c, p.slice(0, 2).map(Math.round).join(), 'len', (s1 - s0).toFixed(0), 'clear', (Math.min(...Array.from({ length: n + 1 }, (_, i) => topAt(lerp(s0, s1, i / n), 0) - lerp(floor[0], floor[m], .5))) - .4).toFixed(1), 'lips', U.map(v => v.toFixed(0)).join('/'));
 }
-const tiles = {}; for (const f of fs.readdirSync(demDir)) { const m = f.match(/^14_(\d+)_(\d+)\.png$/); if (m) tiles[m[1] + '_' + m[2]] = png(path.join(demDir, f)); }
-const N14 = 2 ** 14;
-const demRaw = (lat, lon) => { const fx = (lon + 180) / 360 * N14 * 256, fy = (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * N14 * 256; const g = (x, y) => { const t = tiles[(x >> 8) + '_' + (y >> 8)]; return t ? t.at(x & 255, y & 255) : 50; }; const x = Math.floor(fx), y = Math.floor(fy), a = fx - x, b = fy - y; return (g(x, y) * (1 - a) + g(x + 1, y) * a) * (1 - b) + (g(x, y + 1) * (1 - a) + g(x + 1, y + 1) * a) * b; };
-const S = 16, nx = Math.ceil((W.x1 - W.x0) / S) + 1, nz = Math.ceil((W.z1 - W.z0) / S) + 1;
-let H = new Float64Array(nx * nz);
-for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) H[j * nx + i] = demRaw(LAT0 - (W.z0 + j * S) / KZ, LON0 + (W.x0 + i * S) / KX);
-const cl = (v, a, b) => v < a ? a : v > b ? b : v;
-const morph = (A, r, fn) => { let B = A; for (const ax of [0, 1]) { const C = new Float64Array(A.length); for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { let v = B[j * nx + i]; for (let d = -r; d <= r; d++) { const q = ax ? cl(j + d, 0, nz - 1) * nx + i : j * nx + cl(i + d, 0, nx - 1); v = fn(v, B[q]); } C[j * nx + i] = v; } B = C; } return B; };
-const gauss = (A, s) => { const r = Math.ceil(s * 3), k = []; let t = 0; for (let d = -r; d <= r; d++) { const v = Math.exp(-d * d / 2 / s / s); k.push(v); t += v; } let B = A; for (const ax of [0, 1]) { const C = new Float64Array(A.length); for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { let v = 0; for (let d = -r; d <= r; d++) v += k[d + r] / t * (ax ? B[cl(j + d, 0, nz - 1) * nx + i] : B[j * nx + cl(i + d, 0, nx - 1)]); C[j * nx + i] = v; } B = C; } return B; };
-H = gauss(H, 1.2); H = morph(H, 3, Math.min); H = morph(H, 3, Math.max); H = gauss(H, 3.2); // strip buildings/forest canopy from the surface model
-let mn = 1e9, mx = -1e9; const cm = new Int16Array(H.length); H.forEach((v, i) => { mn = Math.min(mn, v); mx = Math.max(mx, v); cm[i] = Math.round(v * 100); });
-console.log('elev', mn.toFixed(1), mx.toFixed(1), nx, nz);
-out.dem = { s: S, nx, nz, d: Buffer.from(cm.buffer).toString('base64') };
+for (const f of fills) { const R = 20 + Math.max(...f.U) + f.s1 - f.s0, cx = f.pt((f.s0 + f.s1) / 2, 0); for (let j = Math.floor((cx[1] - R - W.z0) / S); j <= (cx[1] + R - W.z0) / S; j++) for (let i = Math.floor((cx[0] - R - W.x0) / S); i <= (cx[0] + R - W.x0) / S; i++) { if (i < 0 || j < 0 || i >= nx || j >= nz) continue; const x = W.x0 + i * S, z = W.z0 + j * S; // project on the axis
+    const p = f.p; let b = null, acc = 0; for (let k = 0; k + 3 < p.length; k += 2) { const dx = p[k + 2] - p[k], dz = p[k + 3] - p[k + 1], l = Math.hypot(dx, dz); let t = ((x - p[k]) * dx + (z - p[k + 1]) * dz) / l; if (k) t = Math.max(0, t); if (k + 5 < p.length) t = Math.min(l, t); const u = (-(x - p[k]) * dz + (z - p[k + 1]) * dx) / l, d = Math.hypot(x - p[k] - dx / l * t, z - p[k + 1] - dz / l * t); if (!b || d < b.d) b = { d, s: acc + t, u }; acc += l; }
+    if (b.s < f.s0 - 2.9 || b.s > f.s1 + 2.9 || b.u < -f.U[0] - .5 || b.u > f.U[1] + .5) continue; H[j * nx + i] = Math.max(H[j * nx + i], f.topAt(b.s, b.u)); } }
+let mn = 1e9, mx = -1e9; for (const v of H) { mn = Math.min(mn, v); mx = Math.max(mx, v); } const Q = .03, q = Int32Array.from(H, v => Math.round((v - mn) / Q)), lo = Buffer.alloc(q.length), hi = Buffer.alloc(q.length);
+for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const o = j * nx + i, a = i ? q[o - 1] : 0, b = j ? q[o - nx] : 0, c = i && j ? q[o - nx - 1] : 0, d = q[o] - (!i ? b : !j ? a : a + b - c), z = d < 0 ? -2 * d - 1 : 2 * d; lo[o] = z & 255; hi[o] = z >> 8; }
+console.log('elev', mn.toFixed(1), mx.toFixed(1), nx, nz, 'tunnels', out.tun.length); out.dem = { s: S, nx, nz, q: Q, min: +mn.toFixed(3), d: zlib.deflateRawSync(Buffer.concat([lo, hi]), { level: 9 }).toString('base64') };
 const js = 'window.MAP=' + JSON.stringify(out) + ';\n';
-fs.writeFileSync(new URL('../dist/map-data.js', import.meta.url), '// Map data (c) OpenStreetMap contributors, ODbL. Elevation: EU-DEM via AWS Terrain Tiles.\n' + js);
+fs.writeFileSync(new URL('../dist/map-data.js', import.meta.url), '// Map data (c) OpenStreetMap contributors, ODbL. Elevation: (c) Lantmateriet, Markhojdmodell Nedladdning (CC BY 4.0), via Mapterhorn.\n' + js);
 console.log('bytes', js.length, 'buildings', out.b.length, 'roads', out.r.length, 'areas', out.a.length, 'lines', out.l.length, 'shops', out.shops.length, Object.fromEntries(Object.entries(out.p).map(([k, v]) => [k, v.length])));
 const at = (lat, lon) => H[Math.round((Z(lat) - W.z0) / S) * nx + Math.round((X(lon) - W.x0) / S)].toFixed(1);
 console.log('campus', at(58.4006, 15.5785), 'HG', at(58.4099, 15.5634), 'KK', at(58.4118, 15.6194), 'river', at(58.41, 15.6335), at(58.4155, 15.632));
